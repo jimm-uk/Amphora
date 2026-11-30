@@ -171,6 +171,7 @@
 # Where the fetcher writes batches for the agent. Must be a real folder, with no symlink
 # on the way, inside a machine share. Default: <projects>/ai-watch/inbox.
 #AMPHORA_FEEDS_INBOX="$HOME/amphora-runtime/projects/ai-watch/inbox"
-# Seconds between fetches, at least 900. Default three hours.
+# Seconds between fetches, at least 900. Default three hours. A long interval can miss
+# items from a feed that carries only its last few entries.
 #AMPHORA_FEEDS_INTERVAL=10800
 #AMPHORA_FEEDS_IMAGE=amphora-feeds:local

@@ -94,6 +94,16 @@ start_feeds() {
   podman image exists "$IMG_FEEDS" || build_feeds
   podman network exists "$NET_FEEDS" 2>/dev/null || podman network create "$NET_FEEDS" >/dev/null
   podman volume exists "$VOL_FEEDS" 2>/dev/null || podman volume create "$VOL_FEEDS" >/dev/null
+  # The fetcher runs as the host user, and podman gives a volume the image's /state owner
+  # only when it is first mounted empty. One filled any other way (imported across a
+  # machine replacement on 2026-11-26) keeps a root-owned root, and every run then fetched,
+  # wrote its batch and failed to save what it had seen, for four days. Labels disabled
+  # because a recreate leaves the files at the previous container's MCS level.
+  podman run --rm --user 0 --entrypoint chown \
+    --network none --read-only --cap-drop all --cap-add CHOWN \
+    --security-opt label=disable --security-opt no-new-privileges \
+    -v "$VOL_FEEDS:/state" "$IMG_FEEDS" -R "$HOST_UID:$HOST_GID" /state >/dev/null \
+    || die "could not give $VOL_FEEDS to $HOST_UID:$HOST_GID"
   podman run -d \
     --name "$C_FEEDS" \
     --label "$OWNER_LABEL=$STACK_DIR" \
