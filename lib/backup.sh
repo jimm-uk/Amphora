@@ -24,14 +24,16 @@ BACKUP_KEEP="${AMPHORA_BACKUP_KEEP:-14}"
 # part you would grieve over: state.db, skills, memories, kanban, cron, sessions, SOUL.md.
 # The rest is uv's cache, HuggingFace's cache, npm's cache and npx installs under
 # home/.npm, Hermes' lazily-installed python packages, the toolchains under .local/share
-# and the web_extract cache, plus ./bin (uv, uvx, tirith, the browser-use wrappers) — all
-# of which the agent refetches on demand, given network.
+# and the web_extract cache, ./cache/uv (520 MB by 2026-11-30), ./installs (the dependency
+# venvs Hermes builds from a lockfile, 720 MB, which upstream's own backup skips as
+# regenerable), plus ./bin (uv, uvx, tirith, the browser-use wrappers) — all of which the
+# agent refetches on demand, given network.
 #
 # This is a denylist of caches rather than an allowlist of state on purpose. Hermes will
 # grow new state directories in versions we have not seen; an allowlist would drop them
 # silently, whereas a denylist that falls behind only makes the archive bigger. If you
 # add a path here, be certain the agent can rebuild it without you.
-BACKUP_EXCLUDE="${AMPHORA_BACKUP_EXCLUDE:-./home/.cache ./home/.npm ./.cache ./lazy-packages ./.local/share ./.cua-driver/packages ./bin ./skills/.hub/index-cache ./cache/web}"
+BACKUP_EXCLUDE="${AMPHORA_BACKUP_EXCLUDE:-./home/.cache ./home/.npm ./.cache ./lazy-packages ./.local/share ./.cua-driver/packages ./bin ./skills/.hub/index-cache ./cache/web ./cache/uv ./installs}"
 
 # Excludes are a property of ONE volume, never of backups in general. Both volumes have a
 # ./.local/share: in hermes-data it is uv and tirith toolchains, and in amphora-signal-data
