@@ -21,6 +21,10 @@ SIGNAL_URL="http://signal-relay:8080"   # not the daemon's old name, so a rollba
 # JVM packaging cannot arise. Swap to ...signal-cli-jre:latest if the native build
 # misbehaves during registration.
 IMG_SIGNAL="${AMPHORA_SIGNAL_IMAGE:-registry.gitlab.com/packaging/signal-cli/signal-cli-native:latest}"
+# Receive only while the relay holds an event stream open. The default, on-start, empties
+# Signal's queue the moment the daemon starts, and 0.14.10 buffers events only from the
+# first client's connection: every restart lost whatever arrived before Hermes subscribed.
+SIGNAL_RECEIVE_MODE="on-connection"
 
 SIGNAL_ACCOUNT="${AMPHORA_SIGNAL_ACCOUNT:-}"  # E.164 number signal-cli owns
 SIGNAL_ALLOWED="${AMPHORA_SIGNAL_ALLOWED:-}"  # who may talk to the agent — number AND ACI UUID
@@ -183,7 +187,8 @@ start_signal() {
     -v "$VOL_SIGNAL:/var/lib/signal-cli" \
     -v "$OUTBOX_HOST:$SB_OUTBOX:ro" \
     --tmpfs /tmp:exec \
-    "$IMG_SIGNAL" -a "$SIGNAL_ACCOUNT" daemon --http 0.0.0.0:8080 >/dev/null
+    "$IMG_SIGNAL" -a "$SIGNAL_ACCOUNT" daemon --http 0.0.0.0:8080 \
+      --receive-mode "$SIGNAL_RECEIVE_MODE" >/dev/null
   start_signal_relay
   # Probe through the relay, from a throwaway container: hermes may not exist yet.
   local i
@@ -197,6 +202,28 @@ start_signal() {
   done
   c_ylw "  signal-cli not answering through the relay yet — amphoractl logs signal-relay"
   return 0
+}
+
+# Whether the daemon is actually online, which a running container does not show.
+# signal-cli logs a failed reconnect and never a successful one, and when its link to
+# Signal wedges it retries every 51 s for as long as it is left: on 2026-11-27 for 23 h,
+# receiving and sending nothing. Three failures in five minutes is that loop, not a blip.
+# Also catches a container started before the receive mode was set.
+signal_link_check() {
+  running "$C_SIGNAL" || return 0
+  local args fails
+  args="$(podman inspect "$C_SIGNAL" --format '{{join .Args " "}}' 2>/dev/null || true)"
+  case " $args " in
+    *" --receive-mode $SIGNAL_RECEIVE_MODE "*) ;;
+    *) c_red "  daemon predates --receive-mode $SIGNAL_RECEIVE_MODE — a restart would drop queued messages; amphoractl up"
+       return 1 ;;
+  esac
+  fails="$(podman logs --since 5m "$C_SIGNAL" 2>&1 | grep -c 'Connection closed unexpectedly' || true)"
+  if [ "${fails:-0}" -ge 3 ]; then
+    c_red "  daemon is not connected to Signal: $fails failed reconnects in 5 min — podman -c $CONNECTION restart $C_SIGNAL"
+    return 1
+  fi
+  c_grn "  daemon connected to Signal"
 }
 
 # For config push: the relay alone, unless the daemon predates it.
@@ -402,7 +429,12 @@ cmd_signal() {
         info "groups    <none — groups ignored>"
       fi
       if signal_registered; then c_grn "  registered"; else c_red "  not registered"; fi
-      if running "$C_SIGNAL"; then c_grn "  daemon running"; else c_ylw "  daemon not running"; fi ;;
+      if running "$C_SIGNAL"; then
+        c_grn "  daemon running"
+        signal_link_check || true
+      else
+        c_ylw "  daemon not running"
+      fi ;;
 
     # Offers each group the bot is in for AMPHORA_SIGNAL_GROUPS, writes the answer into
     # etc/amphora.local and offers the config push. Writes that file, so the dispatch

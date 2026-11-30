@@ -498,6 +498,7 @@ EOF
     elif [ -n "$SIGNAL_GROUPS" ]; then
       info "groups: $(signal_group_names) — senders still matched against the allowlist"
     fi
+    signal_link_check || ok=1
     if running "$C_SIGNAL" && running "$C_HERMES"; then
       if ! running "$C_SIGRELAY"; then
         c_red "  $C_SIGRELAY not running — no Signal messages either way"

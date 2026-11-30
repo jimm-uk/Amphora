@@ -86,6 +86,17 @@ signal-cli's exclusive account lock.
 that bites the JVM packaging cannot arise. `AMPHORA_SIGNAL_IMAGE` switches to the `-jre`
 build if registration is ever flaky on it.
 
+**The daemon receives only while the relay is listening** (`--receive-mode on-connection`).
+Signal's servers hold messages until a client takes them, and then forget them. The default
+mode takes them as soon as the daemon starts, and the event stream replays only what arrived
+after its first subscriber, so anything waiting at a restart was gone before Hermes had
+connected. Receiving instead starts when the relay opens the stream for Hermes and stops when
+it closes, so messages wait on Signal's side for as long as Hermes is down.
+
+**A running daemon is not an online one.** signal-cli can lose its connection to Signal and
+retry indefinitely without exiting. `doctor` and `signal status` read its log for that loop
+rather than trusting the container's state.
+
 **Only the official signal-cli daemon.** `bbernhard/signal-cli-rest-api` is the popular
 Docker wrapper and is incompatible: different endpoints, different JSON schema. The Hermes
 adapter reconnects to it every couple of seconds forever and never receives a message.
