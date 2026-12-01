@@ -169,11 +169,14 @@ edit the rules it runs under.
 
 ## Before you start
 
-You need **Podman Desktop** and a **podman machine of Amphora's own**.
+You need **podman** and a **podman machine of Amphora's own**.
 
-1. Install [Podman Desktop](https://podman-desktop.io). It brings the `podman` CLI at
-   `/opt/podman`; use that one, not a second copy from a package manager. Skip its
-   onboarding machine and leave its Docker compatibility **off**.
+1. Install podman, one way only — two copies on the `PATH` can each pick up the other's
+   helpers:
+   - `brew install podman` — the CLI alone, with `krunkit` for libkrun machines. Amphora
+     needs nothing more.
+   - or [Podman Desktop](https://podman-desktop.io), which adds a GUI and brings the CLI at
+     `/opt/podman`. Skip its onboarding machine and leave its Docker compatibility **off**.
 
 2. Copy the settings templates and fill in what you use:
 
@@ -205,7 +208,7 @@ Three things about the machine matter, and `doctor` checks all of them:
   `/var/run/docker.sock` at it, where a stray `docker system prune --volumes` would delete the
   agent's memory. Do general container work in OrbStack, Colima or Docker Desktop instead,
   and if `doctor` complains about `docker.sock`:
-  `sudo /opt/podman/bin/podman-mac-helper uninstall`.
+  `sudo "$(dirname "$(command -v podman)")/podman-mac-helper" uninstall`.
 
 An existing machine with podman's 2 GB default needs more memory (`doctor` wants 6 GB):
 
@@ -492,7 +495,9 @@ A snapshot stops Hermes for a few seconds, so its SQLite state is copied whole r
 torn. It covers `hermes-data` and, with Signal, `amphora-signal-data`; the other volumes
 rebuild themselves. Caches are left out (about 55 MB instead of 1.8 GB), so a restored agent
 re-downloads its tooling on first use. `doctor` warns when the newest snapshot is over a week old.
-The snapshot that `rollback --data` would need is kept, however old.
+The snapshot that `rollback --data` would need is kept, however old. The nightly job records
+where podman was when you scheduled it: after moving between Podman Desktop and Homebrew, run
+`backup schedule on` again.
 
 > [!IMPORTANT]
 > **A snapshot is every conversation you have had with the agent.** Keep it out of git, and
