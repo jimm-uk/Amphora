@@ -101,8 +101,10 @@ above, nothing queued is lost. It sits there rather than in the relay because re
 needs the engine, which the relay, facing Hermes, must not reach. `doctor` and
 `signal status` read the same log rather than trusting the container's state.
 
-**signal-cli is pinned by digest.** `:latest` moved to 0.14.10 and the wedges began, so the
-daemon runs 0.14.9 with `--verbose` until the cause is known. An upgrade is a commit.
+**signal-cli is pinned by digest, and only ever moves forward.** Each version migrates the
+account database, and an older one refuses it and exits. So an upgrade is a commit, and a
+suspect release cannot be tested by going back. The daemon runs with `--verbose` until the
+cause of the 0.14.10 wedges is known.
 
 **Only the official signal-cli daemon.** `bbernhard/signal-cli-rest-api` is the popular
 Docker wrapper and is incompatible: different endpoints, different JSON schema. The Hermes

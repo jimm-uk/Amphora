@@ -19,11 +19,14 @@ IMG_SIGRELAY="${AMPHORA_SIGNAL_RELAY_IMAGE:-amphora-signal-relay:local}"
 SIGNAL_URL="http://signal-relay:8080"   # not the daemon's old name, so a rollback cannot clash
 # Native (GraalVM) build: no JRE inside, so the Java version pinning that bites the
 # JVM packaging cannot arise. Swap to ...signal-cli-jre if the native build misbehaves
-# during registration. Pinned by digest, like Hermes: 0.14.10, which :latest pulled on
-# 2026-11-26, lost its link to Signal and never got it back on 11-27, 12-02 and 12-03, so
-# this is 0.14.9 until that is explained. Tags: the registry API for project
+# during registration. Pinned by digest, like Hermes, so an upgrade is a commit. There is
+# no going back: a version migrates the account database in amphora-signal-data, and an
+# older one then refuses to load it ("Database has been updated by a newer signal-cli
+# version") and exits at once. 0.14.9 did that on 2026-12-03, in a restart loop, after
+# 0.14.10 had lost its link to Signal on 11-27, 12-02 and 12-03; the watchdog covers that.
+# Never pin below the running version. Tags: the registry API for project
 # packaging/signal-cli, repository 2701799.
-IMG_SIGNAL="${AMPHORA_SIGNAL_IMAGE:-registry.gitlab.com/packaging/signal-cli/signal-cli-native:v0-14-9-2@sha256:35dff55ddd6d7f1de970c47b5cf30662dc4066841517683917237e15c5a70102}"
+IMG_SIGNAL="${AMPHORA_SIGNAL_IMAGE:-registry.gitlab.com/packaging/signal-cli/signal-cli-native:v0-14-10-1@sha256:38a86ea5cab0369e9f4af55c5021114e77ed786b0cd82f7b770b4ccf342f6afd}"
 # Diagnostic, since 2026-12-03: the reason each connection closes. Drop once the wedge
 # is explained. The log goes to journald, which rotates it.
 SIGNAL_VERBOSE="-v"
