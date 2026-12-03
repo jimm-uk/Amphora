@@ -729,11 +729,27 @@ except Exception as x:
     else
       c_grn "  disabled: $TOOLSETS_OFF"
     fi
-    for t in scripts hooks plugins; do
+    for t in hooks plugins; do
       if [ -n "$(podman exec "$C_HERMES" sh -c "ls -A /opt/data/$t 2>/dev/null | head -1" </dev/null 2>/dev/null || true)" ]; then
         ext="$ext /opt/data/$t"
       fi
     done
+    # Hermes copies its own scripts (the WhatsApp bridge, 2026-11) into /opt/data/scripts.
+    # An entry byte-identical to the image's /opt/hermes/scripts copy is upstream's; any
+    # difference, an installed node_modules included, or anything else there is not.
+    local sc sc_own sc_same
+    sc="$(podman exec "$C_HERMES" sh -c 'cd /opt/data/scripts 2>/dev/null || exit 0
+      for e in * .[!.]*; do
+        [ -e "$e" ] || continue
+        if [ -e "/opt/hermes/scripts/$e" ] && diff -rq "/opt/hermes/scripts/$e" "$e" >/dev/null 2>&1
+        then echo "same $e"; else echo "own $e"; fi
+      done' </dev/null 2>/dev/null || true)"
+    sc_own="$(printf '%s\n' "$sc" | sed -n 's/^own //p' | tr '\n' ' ' | sed 's/ $//')"
+    sc_same="$(printf '%s\n' "$sc" | sed -n 's/^same //p' | tr '\n' ' ' | sed 's/ $//')"
+    if [ -n "$sc_own" ]; then ext="$ext /opt/data/scripts ($sc_own)"; fi
+    if [ -n "$sc_same" ]; then
+      info "/opt/data/scripts: $sc_same — upstream's, identical to the image's copy"
+    fi
     if printf '%s\n' "$live" | grep -q '^mcp_servers:'; then ext="$ext mcp_servers"; fi
     if [ -n "$ext" ]; then
       c_ylw "  code that runs in the Hermes container:$ext — check that you put it there"
