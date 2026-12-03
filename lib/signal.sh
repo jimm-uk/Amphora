@@ -18,9 +18,42 @@ C_SIGRELAY="amphora-signal-relay"
 IMG_SIGRELAY="${AMPHORA_SIGNAL_RELAY_IMAGE:-amphora-signal-relay:local}"
 SIGNAL_URL="http://signal-relay:8080"   # not the daemon's old name, so a rollback cannot clash
 # Native (GraalVM) build: no JRE inside, so the Java version pinning that bites the
-# JVM packaging cannot arise. Swap to ...signal-cli-jre:latest if the native build
-# misbehaves during registration.
-IMG_SIGNAL="${AMPHORA_SIGNAL_IMAGE:-registry.gitlab.com/packaging/signal-cli/signal-cli-native:latest}"
+# JVM packaging cannot arise. Swap to ...signal-cli-jre if the native build misbehaves
+# during registration. Pinned by digest, like Hermes: 0.14.10, which :latest pulled on
+# 2026-11-26, lost its link to Signal and never got it back on 11-27, 12-02 and 12-03, so
+# this is 0.14.9 until that is explained. Tags: the registry API for project
+# packaging/signal-cli, repository 2701799.
+IMG_SIGNAL="${AMPHORA_SIGNAL_IMAGE:-registry.gitlab.com/packaging/signal-cli/signal-cli-native:v0-14-9-2@sha256:35dff55ddd6d7f1de970c47b5cf30662dc4066841517683917237e15c5a70102}"
+# Diagnostic, since 2026-12-03: the reason each connection closes. Drop once the wedge
+# is explained. The log goes to journald, which rotates it.
+SIGNAL_VERBOSE="-v"
+# The watchdog. A wedged daemon retries forever without exiting, so the container's
+# restart policy never fires; this wraps signal-cli in its own container, passes its log
+# through, and exits once reconnects have failed for three minutes (a streak, broken by
+# two quiet minutes). --restart unless-stopped then brings it back, and with
+# on-connection nothing queued is lost. In the daemon's container, not the relay's: the
+# relay faces Hermes and must not hold engine access, and only this log shows the wedge.
+# Runs on the image's bash, not macOS's; no single quotes inside.
+SIGNAL_WATCHDOG='
+trap "kill -TERM \$pid 2>/dev/null" TERM INT
+exec 3< <(exec /usr/bin/signal-cli "$@" 2>&1)
+pid=$!
+first=0 last=0 n=0
+while IFS= read -r line <&3; do
+  printf "%s\n" "$line"
+  case $line in
+    *"Connection closed unexpectedly"*)
+      now=$(date +%s)
+      if [ $((now - last)) -gt 120 ]; then first=$now n=0; fi
+      last=$now n=$((n + 1))
+      if [ $n -ge 3 ] && [ $((now - first)) -ge 180 ]; then
+        echo "watchdog: no connection to Signal for $((now - first))s, restarting the daemon"
+        kill -TERM $pid; wait $pid; exit 75
+      fi ;;
+  esac
+done
+wait $pid
+'
 # Receive only while the relay holds an event stream open. The default, on-start, empties
 # Signal's queue the moment the daemon starts, and 0.14.10 buffers events only from the
 # first client's connection: every restart lost whatever arrived before Hermes subscribed.
@@ -187,7 +220,9 @@ start_signal() {
     -v "$VOL_SIGNAL:/var/lib/signal-cli" \
     -v "$OUTBOX_HOST:$SB_OUTBOX:ro" \
     --tmpfs /tmp:exec \
-    "$IMG_SIGNAL" -a "$SIGNAL_ACCOUNT" daemon --http 0.0.0.0:8080 \
+    --entrypoint /bin/bash \
+    "$IMG_SIGNAL" -c "$SIGNAL_WATCHDOG" signal-watchdog \
+      $SIGNAL_VERBOSE -a "$SIGNAL_ACCOUNT" daemon --http 0.0.0.0:8080 \
       --receive-mode "$SIGNAL_RECEIVE_MODE" >/dev/null
   start_signal_relay
   # Probe through the relay, from a throwaway container: hermes may not exist yet.

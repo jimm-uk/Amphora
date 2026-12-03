@@ -94,8 +94,15 @@ connected. Receiving instead starts when the relay opens the stream for Hermes a
 it closes, so messages wait on Signal's side for as long as Hermes is down.
 
 **A running daemon is not an online one.** signal-cli can lose its connection to Signal and
-retry indefinitely without exiting. `doctor` and `signal status` read its log for that loop
-rather than trusting the container's state.
+retry indefinitely without exiting, so the container's restart policy never fires. A small
+bash wrapper inside the daemon's own container passes its log through and exits once
+reconnects have failed for three minutes, and the policy restarts it; with the receive mode
+above, nothing queued is lost. It sits there rather than in the relay because restarting
+needs the engine, which the relay, facing Hermes, must not reach. `doctor` and
+`signal status` read the same log rather than trusting the container's state.
+
+**signal-cli is pinned by digest.** `:latest` moved to 0.14.10 and the wedges began, so the
+daemon runs 0.14.9 with `--verbose` until the cause is known. An upgrade is a commit.
 
 **Only the official signal-cli daemon.** `bbernhard/signal-cli-rest-api` is the popular
 Docker wrapper and is incompatible: different endpoints, different JSON schema. The Hermes

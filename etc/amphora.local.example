@@ -138,8 +138,9 @@
 # on AMPHORA_SIGNAL_ALLOWED, or be group:<id> for a listed group.
 #AMPHORA_SIGNAL_HOME="+15550100000"
 
-# Swap to ...signal-cli-jre:latest if the native build misbehaves during registration.
-#AMPHORA_SIGNAL_IMAGE=registry.gitlab.com/packaging/signal-cli/signal-cli-native:latest
+# Pinned by digest in lib/signal.sh; set this only to try another build, such as
+# ...signal-cli-jre if the native build misbehaves during registration.
+#AMPHORA_SIGNAL_IMAGE=registry.gitlab.com/packaging/signal-cli/signal-cli-jre:v0-14-9-2
 
 # Email. Leave AMPHORA_EMAIL_ADDRESS unset and nothing email-related reaches Hermes. The
 # agent gets a mailbox of its own — never a personal one, since IMAP credentials read the
