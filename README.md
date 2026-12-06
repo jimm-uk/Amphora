@@ -264,7 +264,8 @@ link and each optional service, and says what to do about anything red.
 | `doctor` | diagnose everything; read-only, safe from any checkout |
 | `backup` · `backup ls` · `backup schedule on\|off\|status` · `restore [stamp]` | snapshots |
 | `update check` | is there a newer Hermes? Changes nothing that is running |
-| `update` | snapshot, pull newer dind and SearXNG, recreate; never Hermes |
+| `update` | snapshot, pull newer dind and SearXNG, recreate; says if a newer Hermes is out |
+| `update --notes-read [--version <tag>]` | the same, and take the newer Hermes (stable unless a tag is named), once you have read its notes |
 | `promote` · `rollback [--data]` | move `main` to `dev`, or back (live checkout only) |
 | `nuke` | remove everything, secrets included; asks first |
 
@@ -512,18 +513,23 @@ where podman was when you scheduled it: after moving between Podman Desktop and 
 Hermes changes only when you say so: its exact image is recorded as `HERMES_PIN` in
 `lib/settings.sh`, so an update is a commit you can undo.
 
-1. **Look.** `amphoractl update check` shows your version, the newest stable one, and the
-   new `HERMES_PIN` line. Read the
+1. **Look.** `amphoractl update` (or `update check`, which changes nothing) says when a
+   newer stable Hermes is out. Read the
    [release notes](https://github.com/NousResearch/hermes-agent/releases). Unless it is a
    security fix, give it a few days.
-2. **Pin.** Replace that line on `dev`, and commit.
-3. **Ship.** In the live checkout:
+2. **Take it.** In the live checkout:
 
    ```sh
-   ./bin/amphoractl promote     # snapshots first
-   ./bin/amphoractl up
-   ./bin/amphoractl doctor      # then say hello in chat
+   ./bin/amphoractl update --notes-read   # snapshot, pin, commit and push main, up
+   ./bin/amphoractl doctor                # then say hello in chat
    ```
+
+   The flag is your word that you read the notes; the pin line records it with the date.
+   It takes the stable release. To take a particular one, add `--version <tag>`: a tag
+   that is not the current stable release — a release candidate, `latest`, a development
+   build — is warned about and needs a `y`, and one older than what you run is refused,
+   because an older Hermes cannot open a newer database (use `rollback --data` instead).
+   Then bring `dev` level before its next promote: `git pull --ff-only origin main` there.
 
 Not happy? `amphoractl rollback --data` returns the old version and the data that goes with
 it, because an older Hermes cannot run on a newer one's database.

@@ -431,19 +431,138 @@ cmd_logs() {
   esac
 }
 
-# Hermes is pinned (HERMES_PIN), so this moves only the images that follow a tag.
+# Hermes is pinned (HERMES_PIN), so a plain update moves only the images that follow a
+# tag, and ends by saying whether a newer stable Hermes is waiting. --notes-read takes it,
+# in the same run: the flag is the record that its release notes were read, since an
+# upgrade can change the toolsets, the state schema or a path this stack depends on, and
+# going back past a state migration costs data. It is a promote in all but source — clean
+# main, snapshot first, a commit, a line in the deploy log that `rollback --data` reads, a
+# push — and then up. dev has to take the commit from origin before its next promote.
+#
+# The target is :stable unless --version names a tag. Any tag that is not the current
+# stable release is warned about and asked for; one older than the running pin is
+# refused, because an older Hermes cannot open a newer state.db — rollback --data is the
+# way back.
 cmd_update() {
-  case "${1:-}" in
-    check) cmd_update_check; return ;;
-    '') ;;
-    *) die "usage: amphoractl update [check]" ;;
+  local notes=0 tag="" from to f="$STACK_DIR/lib/settings.sh" a note
+  case "${1:-}" in check) cmd_update_check; return ;; esac
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --notes-read) notes=1 ;;
+      --version)    [ -n "${2:-}" ] || die "--version needs a tag, e.g. --version v0.24.0"
+                    tag="$2"; shift ;;
+      --version=*)  tag="${1#--version=}" ;;
+      *) die "usage: amphoractl update [--notes-read [--version <tag>]] | update check" ;;
+    esac
+    shift
+  done
+  case "$tag" in
+    *[!A-Za-z0-9._-]*) die "not a tag: $tag" ;;
+    stable) tag="" ;;
   esac
+  [ -z "$tag" ] || [ "$notes" = 1 ] || die "--version takes a release, so it needs --notes-read"
   need_podman
+  hermes_stable_probe
+  hermes_target_probe "$tag"
+  if hermes_target_pinned || [ "$notes" = 0 ]; then
+    [ -z "$tag" ] || ! hermes_target_pinned || c_grn "$tag is already the pin"
+    podman pull "$IMG_DIND"
+    podman pull "$IMG_SEARX"
+    cmd_backup run
+    cmd_up
+    if hermes_stable_pinned; then
+      c_grn "Hermes is on the stable release"
+    elif [ "$(hermes_ver_cmp "$STABLE_VER" "$PIN_VER")" = 1 ]; then
+      c_ylw "Hermes $STABLE_VER is the stable release; you run ${PIN_VER:-an unknown version}. Read its release notes:"
+      info "$HERMES_NOTES_URL"
+      info "then take it: amphoractl update --notes-read"
+    else
+      info "Hermes ${PIN_VER:-(version unknown)} is pinned; stable is ${STABLE_VER:-(version unknown)}"
+    fi
+    return 0
+  fi
+  [ -z "${AMPHORA_HERMES_IMAGE:-}" ] \
+    || die "AMPHORA_HERMES_IMAGE overrides the pin, so pinning would change nothing — unset it first"
+  hermes_target_notices || die "nothing changed"
+  if [ -n "$tag" ] && [ "$TARGET_ID" != "$STABLE_ID" ]; then
+    read -r -p "Take Hermes ${TARGET_VER:-$tag}, which is not the stable release? [y/N] " a
+    [ "$a" = "y" ] || { echo "aborted — nothing changed"; return 0; }
+  fi
+  deploy_preflight
+  [ "$(grep -c '^HERMES_PIN=' "$f")" = 1 ] || die "expected exactly one HERMES_PIN= line in $f"
+  from="$(git_here rev-parse HEAD)"
   podman pull "$IMG_DIND"
   podman pull "$IMG_SEARX"
   cmd_backup run
-  cmd_up
-  info "Hermes itself is pinned — amphoractl update check"
+  [ -n "$LAST_SNAPSHOT" ] || die "no snapshot was taken — nothing changed"
+  note="${TARGET_VER:-version unknown}"
+  if [ -n "$tag" ] && [ "$TARGET_ID" != "$STABLE_ID" ]; then
+    [ "$tag" = "$TARGET_VER" ] || note="$note, tag $tag"
+    note="$note, not stable"
+  fi
+  hermes_write_pin "$f" "HERMES_PIN=\"$TARGET_DIGEST\"  # $note; notes read $(date +%Y-%m-%d)"
+  git_here commit -q -m "Hermes: pin ${TARGET_VER:-$TARGET_DIGEST}" \
+    -m "From :${tag:-stable} ($note). Release notes read; taken by amphoractl update --notes-read." \
+    -- lib/settings.sh \
+    || { git_here checkout -- lib/settings.sh; die "could not commit the pin — nothing changed but the snapshot"; }
+  to="$(git_here rev-parse HEAD)"
+  mkdir -p "$(dirname "$DEPLOY_LOG")"
+  printf '%s update %s %s %s\n' "$(date +%Y%m%d-%H%M%S)" "$from" "$to" "$LAST_SNAPSHOT" >> "$DEPLOY_LOG"
+  c_grn "main is now $(git_here rev-parse --short HEAD): Hermes ${TARGET_VER:-$TARGET_DIGEST}"
+  if git_here remote get-url origin >/dev/null 2>&1; then
+    git_here push -q origin main || c_ylw "  push to origin failed — main is ahead of it"
+  fi
+  info "undo with: amphoractl rollback --data"
+  info "dev: git pull --ff-only origin main, before the next promote"
+  # A new process: this one still holds the old pin.
+  exec "$STACK_DIR/bin/amphoractl" up
+}
+
+# What a non-stable target means, said before anything changes. Fails on a downgrade.
+hermes_target_notices() {
+  if [ "$(hermes_ver_cmp "$TARGET_VER" "$PIN_VER")" = -1 ]; then
+    c_red "refused: $TARGET_VER is older than the pinned $PIN_VER, and an older Hermes cannot open"
+    c_red "  a newer state.db. To go back to before an update: amphoractl rollback --data"
+    return 1
+  fi
+  [ -n "$TARGET_TAG" ] || return 0
+  if [ "$TARGET_ID" = "$STABLE_ID" ]; then
+    info "notice: $TARGET_TAG is the current stable release (${STABLE_VER:-version unknown})"
+  else
+    c_ylw "warning: ${TARGET_VER:-$TARGET_TAG} is not the stable release (${STABLE_VER:-version unknown})"
+    case "$(hermes_ver_cmp "$TARGET_VER" "$STABLE_VER")" in
+      1) c_ylw "  it is newer than stable: a release upstream has not marked stable yet" ;;
+      -1) c_ylw "  it is older than stable" ;;
+      '') c_ylw "  its version could not be compared with stable's" ;;
+    esac
+  fi
+  case "$(printf '%s' "$TARGET_TAG" | tr 'A-Z' 'a-z')" in
+    latest|edge)
+      c_ylw "  '$TARGET_TAG' is a moving tag: the pin records today's image, which may not be a release" ;;
+    main|master|dev|nightly|*nightly*|*-dev*|*dev[0-9]*)
+      c_ylw "  '$TARGET_TAG' names a development build, not a release" ;;
+    *rc*|*alpha*|*beta*|*pre*)
+      c_ylw "  '$TARGET_TAG' is named as a pre-release" ;;
+  esac
+  if [ -n "$TARGET_VER" ] && [ "$TARGET_ID" != "$STABLE_ID" ]; then
+    info "its release notes: $HERMES_NOTES_URL"
+  fi
+  return 0
+}
+
+# Prints 1, 0 or -1 for vA.B.C against vX.Y.Z, and nothing if either is not that shape
+# (a suffix such as -rc1 is compared on its numbers only).
+hermes_ver_cmp() {
+  local a b i x y
+  a="$(printf '%s' "$1" | sed -n 's/^v\{0,1\}\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p')"
+  b="$(printf '%s' "$2" | sed -n 's/^v\{0,1\}\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p')"
+  [ -n "$a" ] && [ -n "$b" ] || return 0
+  for i in 1 2 3; do
+    x="$(printf '%s' "$a" | cut -d. -f$i)"; y="$(printf '%s' "$b" | cut -d. -f$i)"
+    if [ "$x" -gt "$y" ]; then echo 1; return 0; fi
+    if [ "$x" -lt "$y" ]; then echo -1; return 0; fi
+  done
+  echo 0
 }
 
 # A throwaway container with no network and no volumes: it cannot touch the live state.
@@ -454,32 +573,91 @@ hermes_image_version() {
   printf '%s' "${out:-version unknown}"
 }
 
-# Downloads the stable release and reports it. The running container is not touched.
-cmd_update_check() {
-  local ref="$HERMES_REPO:stable" new newid runid="" pinid="" ver
-  need_podman
+HERMES_NOTES_URL="https://github.com/NousResearch/hermes-agent/releases"
+
+# Pulls one tag and sets PROBE_ID, PROBE_DIGEST (the manifest list's, the one Hub shows)
+# and PROBE_VER (e.g. v0.24.0, or empty).
+hermes_probe() {
+  local ref="$HERMES_REPO:$1" ver
   echo "pulling $ref"
-  podman pull "$ref" >/dev/null || die "could not pull $ref"
-  newid="$(podman image inspect "$ref" --format '{{.Id}}')"
+  podman pull "$ref" >/dev/null || die "could not pull $ref — is '$1' a published tag?"
+  PROBE_ID="$(podman image inspect "$ref" --format '{{.Id}}')"
   # Not `image inspect`: its digest is this architecture's; the list's is the one Hub shows.
-  new="$(podman image ls --digests --filter "reference=$ref" --format '{{.Digest}}' | sed -n 1p)"
-  case "$new" in sha256:*) ;; *) die "could not read the digest of $ref" ;; esac
-  runid="$(podman inspect "$C_HERMES" --format '{{.Image}}' 2>/dev/null || true)"
-  pinid="$(podman image inspect "$IMG_HERMES" --format '{{.Id}}' 2>/dev/null || true)"
+  PROBE_DIGEST="$(podman image ls --digests --filter "reference=$ref" --format '{{.Digest}}' | sed -n 1p)"
+  case "$PROBE_DIGEST" in sha256:*) ;; *) die "could not read the digest of $ref" ;; esac
   ver="$(hermes_image_version "$ref")"
-  if [ -n "$runid" ]; then info "running  $(hermes_image_version "$runid")"; else info "running  no hermes container"; fi
-  info "stable   $ver"
+  PROBE_VER="${ver%% *}"
+  [ "$ver" = "version unknown" ] && PROBE_VER=""
+  return 0
+}
+
+# Sets STABLE_ID/DIGEST/VER, and PIN_ID/PIN_VER for the configured image. Changes
+# nothing running; the pinned image is pulled if it is not here yet.
+hermes_stable_probe() {
+  local ver
+  hermes_probe stable
+  STABLE_ID="$PROBE_ID"; STABLE_DIGEST="$PROBE_DIGEST"; STABLE_VER="$PROBE_VER"
+  info "stable   ${STABLE_VER:-version unknown}"
+  if [ "$STABLE_DIGEST" = "$HERMES_PIN" ]; then
+    PIN_ID="$STABLE_ID"; PIN_VER="$STABLE_VER"
+  else
+    PIN_ID="$(podman image inspect "$IMG_HERMES" --format '{{.Id}}' 2>/dev/null || true)"
+    ver="$(hermes_image_version "$IMG_HERMES")"
+    PIN_VER="${ver%% *}"
+    [ "$ver" = "version unknown" ] && PIN_VER=""
+  fi
+  info "pinned   ${PIN_VER:-version unknown}"
   if [ -n "${AMPHORA_HERMES_IMAGE:-}" ]; then
     c_ylw "  AMPHORA_HERMES_IMAGE is set and overrides the pin: $AMPHORA_HERMES_IMAGE"
   fi
-  if [ "$newid" = "$pinid" ]; then
-    if [ "$newid" = "$runid" ]; then c_grn "up to date"; else c_ylw "configured but not running — amphoractl up"; fi
+}
+
+# Sets TARGET_*: :stable when no tag is given, else that tag. After hermes_stable_probe.
+hermes_target_probe() {
+  TARGET_TAG="$1"
+  if [ -z "$1" ]; then
+    TARGET_ID="$STABLE_ID"; TARGET_DIGEST="$STABLE_DIGEST"; TARGET_VER="$STABLE_VER"
+    return 0
+  fi
+  hermes_probe "$1"
+  TARGET_ID="$PROBE_ID"; TARGET_DIGEST="$PROBE_DIGEST"; TARGET_VER="$PROBE_VER"
+  info "target   ${TARGET_VER:-version unknown}$( [ "$TARGET_VER" = "$1" ] || printf ' (tag %s)' "$1")"
+}
+
+# By digest as well as id: the pinned image need not have been pulled here yet.
+hermes_stable_pinned() {
+  [ "$STABLE_DIGEST" = "$HERMES_PIN" ] || [ "$STABLE_ID" = "$PIN_ID" ]
+}
+hermes_target_pinned() {
+  [ "$TARGET_DIGEST" = "$HERMES_PIN" ] || [ "$TARGET_ID" = "$PIN_ID" ]
+}
+
+# Replaces the one HERMES_PIN= line. In place (cat >), not sed -i or mv, so the file
+# keeps its mode.
+hermes_write_pin() {
+  local f="$1" line="$2" tmp
+  tmp="$(mktemp)" || die "mktemp failed"
+  awk -v l="$line" '/^HERMES_PIN=/ { print l; next } { print }' "$f" > "$tmp" \
+    || { rm -f "$tmp"; die "could not rewrite $f"; }
+  cat "$tmp" > "$f"
+  rm -f "$tmp"
+  /bin/bash -n "$f" || { git_here checkout -- lib/settings.sh; die "the new pin did not parse — reverted"; }
+}
+
+# Downloads the stable release and reports it. The running container is not touched.
+cmd_update_check() {
+  local runid=""
+  need_podman
+  runid="$(podman inspect "$C_HERMES" --format '{{.Image}}' 2>/dev/null || true)"
+  if [ -n "$runid" ]; then info "running  $(hermes_image_version "$runid")"; else info "running  no hermes container"; fi
+  hermes_stable_probe
+  if hermes_stable_pinned; then
+    if [ "$STABLE_ID" = "$runid" ]; then c_grn "up to date"; else c_ylw "configured but not running — amphoractl up"; fi
     return 0
   fi
   c_ylw "stable differs from the configured image; read the notes before taking it:"
-  info "https://github.com/NousResearch/hermes-agent/releases"
-  echo "to take it, replace this line in lib/settings.sh on dev, then promote and up:"
-  printf 'HERMES_PIN="%s"  # %s\n' "$new" "${ver%% *}"
+  info "$HERMES_NOTES_URL"
+  echo "then, in the live checkout: amphoractl update --notes-read"
 }
 
 cmd_reset_sandbox() {

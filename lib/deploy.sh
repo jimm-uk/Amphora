@@ -84,13 +84,14 @@ cmd_promote() {
   deploy_advice "$from" "$to"
 }
 
-# One field of the most recent promote that reached HEAD: 3 is the commit it started from,
-# 5 the snapshot it took (absent from promotes before that was recorded).
+# One field of the most recent promote that reached HEAD — or `update --notes-read`, which
+# logs the same shape: 3 is the commit it started from, 5 the snapshot it took (absent
+# from promotes before that was recorded).
 promote_field() {
   local head
   [ -f "$DEPLOY_LOG" ] || return 0
   head="$(git_here rev-parse HEAD 2>/dev/null)" || return 0
-  awk -v h="$head" -v n="$1" '$2 == "promote" && $4 == h { p = $n } END { print p }' "$DEPLOY_LOG"
+  awk -v h="$head" -v n="$1" '($2 == "promote" || $2 == "update") && $4 == h { p = $n } END { print p }' "$DEPLOY_LOG"
 }
 
 rollback_snapshot() { promote_field 5; }
@@ -110,7 +111,7 @@ cmd_rollback() {
   head="$(git_here rev-parse HEAD)"
   [ -f "$DEPLOY_LOG" ] || die "no deploy log at $DEPLOY_LOG — nothing to roll back to"
   prev="$(promote_field 3)"
-  [ -n "$prev" ] || die "HEAD ($(git_here rev-parse --short HEAD)) was not reached by a promote — nothing recorded to return to"
+  [ -n "$prev" ] || die "HEAD ($(git_here rev-parse --short HEAD)) was not reached by a promote or an update — nothing recorded to return to"
   if [ "$data" = 1 ]; then
     stamp="$(rollback_snapshot)"
     [ -n "$stamp" ] || die "that promote did not record its snapshot — use rollback, then restore <stamp>, then up"

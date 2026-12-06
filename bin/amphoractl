@@ -108,7 +108,11 @@ amphoractl — Amphora: a containerised Hermes Agent on local Podman
   shell             root shell in the Hermes container
   sandbox           shell in the running agent sandbox container
   build-sandbox     rebuild the agent runtime image (after editing etc/sandbox/)
-  update            snapshot, pull newer dind and SearXNG images, restart
+  update [--notes-read [--version <tag>]]   snapshot, pull newer dind and SearXNG
+                    images, restart, and say if a newer stable Hermes is out. With
+                    --notes-read (you have read its release notes) also take it: pin,
+                    commit and push main, then up. The stable release unless --version
+                    names another tag, which is warned about and asked for
     check           compare Hermes with the stable release; changes nothing running
   reset-sandbox     drop the agent sandbox container
   backup            snapshot the unrebuildable volumes to backups/ (stops Hermes briefly)
@@ -145,7 +149,9 @@ case "${1:-}" in
                   [ -n "$sb" ] || die "no agent sandbox running yet — ask the agent to run a command first"
                   podman exec -it "$C_DIND" docker exec -it "$sb" bash ;;
   build-sandbox)  need_podman; owner_check; build_sandbox; cmd_reset_sandbox ;;
-  update)         shift; need_podman; owner_check; cmd_update ${1+"$@"} ;;
+  update)         shift   # check changes nothing running, so dev may run it
+                  case "${1:-}" in check) ;; *) need_podman; owner_check ;; esac
+                  cmd_update ${1+"$@"} ;;
   signal)         shift
                   case "${1:-status}" in status|logs) ;; *) need_podman; owner_check ;; esac
                   cmd_signal ${1+"$@"} ;;

@@ -93,7 +93,7 @@ VOL_CERTS="amphora-dind-certs"    # mTLS material shared dind ⇄ hermes
 VOL_SEARX="amphora-searxng-config"       # seeded from etc/searxng, rewritten by the image
 
 # Pinned by digest, so a Hermes upgrade is a commit: promote snapshots first and rollback
-# returns the pin. `amphoractl update check` prints the replacement for the pin line.
+# returns the pin. Written by `amphoractl update --notes-read`, not by hand.
 HERMES_REPO="docker.io/nousresearch/hermes-agent"
 #HERMES_PIN="sha256:ef0650d523ee1b5ab32c779acabc446d9936869a9932591553688a62bcf0c42f"  # v0.23.4
 HERMES_PIN="sha256:0baca7f8fc79c3cac0b06d3537e8d2e98b5ee1283f2d7d73a763d42cabfa579b"
