@@ -40,8 +40,10 @@ BACKUP_KEEP="${AMPHORA_BACKUP_KEEP:-14}"
 # SOUL.md — is kept like the default's. Except its auth.json: a sign-in provider keeps a
 # live, refreshing login there (PROFILE_OAUTH_PROVIDERS), which would make every snapshot a
 # credential. Its refresh token is single-use, so a restored copy is stale anyway; a
-# restore means `amphoractl profiles login <name>` again.
-BACKUP_EXCLUDE="${AMPHORA_BACKUP_EXCLUDE:-./home/.cache ./home/.npm ./.cache ./lazy-packages ./.local/share ./.cua-driver/packages ./bin ./skills/.hub/index-cache ./cache/web ./cache/uv ./installs ./profiles/*/home/.cache ./profiles/*/home/.npm ./profiles/*/.cache ./profiles/*/skills/.hub/index-cache ./profiles/*/cache/web ./profiles/*/auth.json ./profiles/*/auth.lock}"
+# restore means `amphoractl profiles login <name>` again. Claude Code for DirectSDK is a
+# ~200 MB binary `up` reinstalls (./amphora/claude-code), and its own .claude files are
+# its settings and caches, never a conversation (it runs with --no-session-persistence).
+BACKUP_EXCLUDE="${AMPHORA_BACKUP_EXCLUDE:-./home/.cache ./home/.npm ./.cache ./lazy-packages ./.local/share ./.cua-driver/packages ./bin ./skills/.hub/index-cache ./cache/web ./cache/uv ./installs ./profiles/*/home/.cache ./profiles/*/home/.npm ./profiles/*/.cache ./profiles/*/skills/.hub/index-cache ./profiles/*/cache/web ./profiles/*/auth.json ./profiles/*/auth.lock ./amphora/claude-code ./home/.claude ./home/.claude.json ./profiles/*/home/.claude ./profiles/*/home/.claude.json}"
 
 # Excludes are a property of ONE volume, never of backups in general. Both volumes have a
 # ./.local/share: in hermes-data it is uv and tirith toolchains, and in amphora-signal-data

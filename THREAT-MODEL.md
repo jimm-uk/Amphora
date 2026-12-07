@@ -38,6 +38,7 @@ route to the things that enforce its limits.
 | Signal identity keys | `amphora-signal-data` volume | Whoever holds them can read and send as the bot. The only state that cannot be rebuilt |
 | Credentials: OpenRouter key, dashboard login, mailbox app password | podman secret store, injected as env into `hermes` (and `amphora-mail`) | Spend, dashboard access, the mailbox |
 | Profile keys: Anthropic, a custom provider's `*_API_KEY`, and OpenRouter again (only when `AMPHORA_PROFILES` is set) | podman secret store, mounted as 0400 files under `/run/secrets` in `hermes` | Spend on each provider |
+| Claude subscription token: `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`, for the `claude` profile's DirectSDK provider (only when it is stored) | podman secret store, mounted as a 0400 file under `/run/secrets` in `hermes`; passed only to the Claude Code processes the plugin starts | The Claude account's plan usage, and the account itself, for a year or until revoked |
 | Subscription sign-ins: the `codex` profile's ChatGPT login (only when a profile uses a sign-in provider) | that profile's `auth.json` in `hermes-data`, refreshed there by Hermes; left out of snapshots | The ChatGPT account's plan usage, until the login is revoked |
 | The Mac's files | The Mac's disk | Only what the machine shares is reachable from the VM |
 | The person's other accounts: personal Signal, personal mailbox | Elsewhere | Must not be involved at all |
@@ -185,6 +186,13 @@ that has been overlooked.
   there. A profile without a bot of its own sends through the default's Signal adapter,
   only to chats a route maps to it, and still through the relay. Inbound, the Signal
   adapter's allowlist is checked before routing.
+- **Third-party code in the Hermes process** (when a profile uses DirectSDK). The plugin
+  is Python that Hermes imports, and Claude Code is a Node program it starts, both in the
+  `hermes` container, which holds every secret and the engine's client certificates. Both
+  are pinned (a commit with a hash per file, and an npm version) and installed where no
+  sandbox reaches, and Claude Code runs with no tools, no session files and its own
+  updater off. A compromised release still has Hermes' reach, so a pin moves only after
+  reading what changed. Anthropic has not approved this way of using a subscription.
 - **dind is privileged.** A sandbox escape into dind is root in the VM. Narrow shares are
   the mitigation, and they are worth keeping narrow.
 - **Hermes holds everything.** A Hermes compromise reaches every secret and the engine.

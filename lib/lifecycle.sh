@@ -106,6 +106,7 @@ start_dind() {
 
   # Before the subdirectories: `profile create` refuses a folder that already exists.
   ensure_profiles || return 1
+  ensure_directsdk
   ensure_data_subdirs || { c_red "  could not create Hermes' shared state folders in $VOL_DATA"; return 1; }
   build_data_mounts
 
@@ -256,6 +257,7 @@ start_hermes() {
     $(signal_args) \
     $(email_args) \
     $(profile_secret_args) \
+    $(directsdk_args) \
     "$IMG_HERMES" gateway run >/dev/null
 }
 

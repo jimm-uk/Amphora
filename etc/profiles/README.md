@@ -19,8 +19,8 @@ has the mechanics, `THREAT-MODEL.md` the boundary. This is what goes in a folder
 
 Keys are never written here. Each provider a profile names, including those it inherits
 for fallbacks and auxiliary tasks, needs its key as a podman secret named after the
-variable, lower-cased: `openrouter_api_key`, `anthropic_api_key`, or a custom provider's
-`key_env`. `amphoractl secrets set profiles` asks for each missing one, and Enter skips
+variable, lower-cased: `openrouter_api_key`, `anthropic_api_key`,
+`claude_code_oauth_token`, or a custom provider's `key_env`. `amphoractl secrets set profiles` asks for each missing one, and Enter skips
 it. Every profile key is optional: a profile whose keys are not all stored is off. It is
 not created, routed or given a key, its group's messages go to the default profile, and
 `up`, `doctor` and `config push` say so and carry on. Store the key and run `up` to turn
@@ -40,12 +40,38 @@ takes no key. Sign the profile in once, after `up` has created it, with
 Hermes keeps the login in that profile's own `auth.json` and refreshes it there. It is a
 live credential in the volume, so snapshots leave it out, and after a `restore` you sign
 in again. `doctor` fails while a profile is not signed in, and if the default profile
-holds such a login, since every profile can fall back to the default's. A Claude
-subscription is not offered: Anthropic's terms do not allow one in a third-party agent,
-so `claude` uses an API key.
+holds such a login, since every profile can fall back to the default's.
+
+A Claude subscription goes through Nous' DirectSDK plugin
+(`claude-subscription-directsdk-experimental`), which `claude` uses. The plugin drives the
+official Claude Code CLI inside the `hermes` container as a model client only: it runs no
+tools of its own and keeps no session files, so every tool still runs in the sandbox. Its
+login is a token, not a sign-in:
+
+1. On any machine where you use Claude Code, run `claude setup-token`, sign in with the
+   subscription, and copy the token it prints (it lasts a year).
+2. `amphoractl secrets set profiles`, and paste it at `CLAUDE_CODE_OAUTH_TOKEN`. An API
+   key (`sk-ant-api…`) is refused: it would bill the API, not the plan.
+3. `amphoractl up`. It installs the plugin into the profile from one pinned commit,
+   checking every file against its hash, and Claude Code from npm at one pinned version,
+   into the data volume where no sandbox reaches. Snapshots leave Claude Code out, and
+   the next `up` puts it back. An upgrade of either is a commit to `lib/profiles.sh`.
+
+The plugin's settings are in `etc/config.yaml`, because a served profile's own are ignored:
+`extra_usage: stop`, so a request past the plan limit is refused rather than billed as
+extra usage; `isolate_profile_logins`, so no profile without its own token can use the
+subscription; and at most two Claude Code processes at once, about 250 MB each. Without
+the token the profile is off, as with any missing key.
+
+Know what this is before turning it on. Anthropic has not approved this route: its terms
+restrict a subscription's credentials in third-party tools, and it may bill a third-party
+app's use as extra usage rather than plan usage (the plugin then reports "Third-party apps
+now draw from your extra usage"; with `extra_usage: stop` that is a refusal, not a charge).
+The account is at stake, not only the money. The plugin is marked experimental, and
+`doctor` checks only that the pinned versions are in place, not that a turn succeeds.
 
 Adding a profile: create its group in Signal with the bot, `amphoractl signal groups` to
 add the group, add `name=<group id>` to `AMPHORA_PROFILES`, write
 `etc/profiles/<name>/config.yaml`, `amphoractl secrets set profiles`, then `amphoractl up`,
-then `amphoractl profiles login <name>` if it uses a subscription. `up` creates the
+then `amphoractl profiles login <name>` if it uses a sign-in provider. `up` creates the
 profile, because the inner engine has to share its folders from the start. A change to a profile's config afterwards needs only `amphoractl config push`.

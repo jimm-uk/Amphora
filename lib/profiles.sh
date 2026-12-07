@@ -37,17 +37,57 @@ PROFILE_RESERVED="default main hermes test tmp root sudo"
 # Which key each provider authenticates with. A provider not listed is refused rather than
 # guessed: a profile that quietly finds no key fails every turn. `custom` names its key
 # itself, with key_env.
-PROFILE_PROVIDER_KEYS="openrouter:OPENROUTER_API_KEY anthropic:ANTHROPIC_API_KEY"
+PROFILE_PROVIDER_KEYS="openrouter:OPENROUTER_API_KEY anthropic:ANTHROPIC_API_KEY claude-subscription-directsdk-experimental:CLAUDE_CODE_OAUTH_TOKEN"
 
 # Providers that sign in rather than take a key: no podman secret, and a login kept in the
 # profile's own auth.json, which Hermes refreshes there (hermes_cli/auth_codex.py). That
 # is a live credential in the volume, so it is left out of snapshots (BACKUP_EXCLUDE) and
-# a restore means signing in again: `amphoractl profiles login <name>`. Never anthropic:
-# Anthropic's terms forbid a Claude subscription in a third-party agent (2026-12-07).
+# a restore means signing in again: `amphoractl profiles login <name>`. Never anthropic,
+# which is an API key. A Claude subscription goes through DirectSDK (below), whose login
+# is a token, so it is a key here and not a sign-in.
 PROFILE_OAUTH_PROVIDERS="openai-codex"
 
 # Where the key files land in the hermes container. Not in the volume, not in a snapshot.
 PROFILE_SECRET_DIR="/run/secrets"
+
+# A Claude subscription, through Nous' DirectSDK plugin (the user's decision, 2026-12-07,
+# made knowing Anthropic has not approved this route; etc/profiles/README.md). The plugin
+# runs the official Claude Code CLI inside the hermes container as a model client: no
+# tools (--tools ''), no session files, Hermes runs every tool in the sandbox. Its login is
+# a `claude setup-token` token, CLAUDE_CODE_OAUTH_TOKEN, which the plugin reads through
+# the profile's secret scope, so it is one more podman secret behind the secrets.command
+# helper: nothing refreshes in the volume and nothing lands in a snapshot.
+#
+# Both halves are pinned and installed by `up` into the data volume, not the image:
+#   - the plugin, from hermes-official-plugins at one commit, each file checked against
+#     the hash below before it goes in, into the profile's own plugins/ (flat user
+#     plugin, hermes_cli/config.py _platform_manifest_paths). No Python dependencies;
+#   - Claude Code from npm at one version (Sonnet 5.5 needs 2.1.284+), under
+#     $DATA_ROOT/amphora, which no sandbox mounts. Snapshots leave it out; `up` puts it
+#     back. Hermes finds it by CLAUDE_SUBSCRIPTION_DIRECTSDK_COMMAND, read from the process
+#     environment (hermes_cli/auth_external_process.py).
+# An upgrade of either is a commit here, like HERMES_PIN.
+DIRECTSDK_PROVIDER="claude-subscription-directsdk-experimental"
+DIRECTSDK_DIR="claude-subscription-directsdk"
+DIRECTSDK_COMMIT="6620f7ca295d86cc622e9dc4d5817fd5a695297f"   # plugin 0.5.0, 2026-11-29
+DIRECTSDK_URL="https://raw.githubusercontent.com/NousResearch/hermes-official-plugins/$DIRECTSDK_COMMIT/$DIRECTSDK_DIR"
+DIRECTSDK_FILES="
+plugin.yaml:ada828cf7305bc1e9e71d500d8935fa03ec1d07979d6778ea1f79b01341b6e03
+LICENSE:f26e906c042707a257816cf8a0396556b596be540b8add290132b8d72c080d60
+__init__.py:607765d462cade84ee5471bab81e351494feca4b9c2d0431ced90a4a55ad41c6
+admission.py:bc60d50f0c334cab446f652c9095461f122ecdf7971f0289f6b29bb9034394da
+concurrency.py:bf8085bc39432c783c7f38ba163161c77f92f9a8e163754b9a381d8be82aa1b4
+directsdk.py:a4444b08abbf2cda3eeab0601255ac5e1cd5d8e3533497db6954be970ad7f2b2
+directsdk_setup.py:c6b3efc5bd54e8f5067f9b3613647dcb337f58fd584396889ecf47c47d7f920f
+extra_usage.py:b022ada2c5662ecdf81cc9b92e92910b386d75f35b39c933cc685779928e6901
+inert_mcp.py:bf20a09b2358600981b115c32845ec24722cb66adfc18d247d1c35ed999a0e0a
+login_pool.py:c39c26055872dc73e92388b0ce1ff8900589aacce2ccc534358cdd9609cbcd64
+model_catalog.py:cff1d1ccdad952ca22b5c7f5ead941fa38c68ef5dfbbb1089c08ebb0f52ffcaf
+process_tree.py:a81a27b7d70cdb6de667ba3670fb648559db565dc8eb8f90a3b4b2edeac5b2d9
+"
+CLAUDE_CODE_PIN="2.1.332"                                       # npm stable, 2026-12-07
+CLAUDE_CODE_PREFIX="$DATA_ROOT/amphora/claude-code"
+CLAUDE_CODE_BIN="$CLAUDE_CODE_PREFIX/bin/claude"
 
 profiles_enabled() { [ -n "$PROFILES" ]; }
 
@@ -378,6 +418,114 @@ render_profile_config() {
   profile_secrets_block "$keys" >> "$dest"
 }
 
+# The profiles that are on and run on DirectSDK, one per line.
+directsdk_profiles() {
+  local n tmp
+  for n in $(profile_ready_names); do
+    tmp="${TMPDIR:-/tmp}/amphoractl-profile-dsdk.$$.yaml"
+    profile_merge "$n" "$STACK_DIR/etc/config.yaml" "$tmp"
+    if grep -Eq "^[[:space:]]*-?[[:space:]]*provider:[[:space:]]*[\"']?$DIRECTSDK_PROVIDER" "$tmp"; then
+      printf '%s\n' "$n"
+    fi
+    rm -f "$tmp"
+  done
+  return 0
+}
+
+# For start_hermes: where Hermes finds Claude Code, when a profile needs it.
+directsdk_args() {
+  [ -n "$(directsdk_profiles)" ] || return 0
+  printf -- '-e\nCLAUDE_SUBSCRIPTION_DIRECTSDK_COMMAND=%s\n' "$CLAUDE_CODE_BIN"
+}
+
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'
+  else shasum -a 256 "$1" | awk '{print $1}'; fi
+}
+
+# Puts the pinned plugin into each DirectSDK profile and the pinned Claude Code into the
+# volume, when either is missing or another version. Run by `up` after ensure_profiles.
+# A failure here is reported and does not stop `up`: the rest of the stack does not need
+# Claude, and the Claude profile then answers with the plugin's own install hint.
+ensure_directsdk() {
+  local profs n stage f want got rc=0 out
+  profs="$(directsdk_profiles | tr '\n' ' ')"
+  [ -n "${profs// /}" ] || return 0
+
+  # The plugin: fetched here, on the Mac, and checked file by file before anything is
+  # written into the volume. A file that does not match its hash stops the install.
+  stage="$(mktemp -d "${TMPDIR:-/tmp}/amphoractl-dsdk.XXXXXX")"
+  mkdir "$stage/$DIRECTSDK_DIR"
+  for f in $DIRECTSDK_FILES; do
+    want="${f#*:}"; f="${f%%:*}"
+    if ! curl -fsSL --proto '=https' "$DIRECTSDK_URL/$f" -o "$stage/$DIRECTSDK_DIR/$f"; then
+      c_red "  DirectSDK: could not fetch $f"; rc=1; break
+    fi
+    got="$(sha256_of "$stage/$DIRECTSDK_DIR/$f")"
+    if [ "$got" != "$want" ]; then
+      c_red "  DirectSDK: $f does not match its pinned hash — not installed"; rc=1; break
+    fi
+  done
+  if [ "$rc" = 0 ]; then
+    printf '%s\n' "$DIRECTSDK_COMMIT" > "$stage/$DIRECTSDK_DIR/.amphora-commit"
+    chmod 0644 "$stage/$DIRECTSDK_DIR"/* "$stage/$DIRECTSDK_DIR/.amphora-commit"
+    chmod 0755 "$stage/$DIRECTSDK_DIR"
+    # Into a new folder, then renamed over the old one, so a half-written plugin never loads.
+    # COPYFILE_DISABLE: macOS tar would otherwise add a ._ file of metadata per file.
+    # shellcheck disable=SC2016
+    if ! out="$(COPYFILE_DISABLE=1 tar -C "$stage" -cf - "$DIRECTSDK_DIR" | podman run --rm -i --network none \
+        --user "$HERMES_DATA_UID:$HERMES_DATA_UID" \
+        --security-opt "label=level:$MCS_HERMES" \
+        --entrypoint sh \
+        -v "$VOL_DATA:$DATA_ROOT" \
+        "$IMG_HERMES" -c '
+          d="$1"; shift; t=/tmp/plugin; mkdir -p "$t"; tar -C "$t" -xf - || exit 1
+          for n; do
+            p="'"$DATA_ROOT"'/profiles/$n/plugins"
+            mkdir -p "$p" || exit 1
+            rm -rf "$p/.$d.new"; cp -R "$t/$d" "$p/.$d.new" || exit 1
+            rm -rf "$p/$d"; mv "$p/.$d.new" "$p/$d" || exit 1
+            echo "PLUGIN $n"
+          done' _ "$DIRECTSDK_DIR" $profs 2>&1)"; then
+      c_red "  DirectSDK: could not install the plugin:"; printf '%s\n' "$out" | sed 's/^/    /' >&2
+      rc=1
+    fi
+  fi
+  rm -rf "$stage"
+
+  # Claude Code: the one step that needs the network inside a container (npm). A marker
+  # records the version, so `up` reinstalls only when the pin moves or after a restore.
+  # shellcheck disable=SC2016
+  if ! out="$(podman run --rm \
+      --user "$HERMES_DATA_UID:$HERMES_DATA_UID" \
+      --security-opt "label=level:$MCS_HERMES" \
+      --entrypoint sh \
+      -e HOME=/tmp \
+      -v "$VOL_DATA:$DATA_ROOT" \
+      "$IMG_HERMES" -c '
+        pre="$1"; ver="$2"
+        if [ "$(cat "$pre/.amphora-version" 2>/dev/null)" = "$ver" ] && [ -x "$pre/bin/claude" ]; then
+          echo "CURRENT"; exit 0
+        fi
+        rm -rf "$pre.new"
+        npm install -g --prefix "$pre.new" --cache /tmp/npm --no-fund --no-audit \
+          "@anthropic-ai/claude-code@$ver" >/tmp/npm.log 2>&1 || { tail -20 /tmp/npm.log; exit 1; }
+        "$pre.new/bin/claude" --version >/dev/null 2>&1 || { echo "installed, but it does not run"; exit 1; }
+        printf "%s\n" "$ver" > "$pre.new/.amphora-version"
+        rm -rf "$pre"; mv "$pre.new" "$pre" && echo "INSTALLED"' _ "$CLAUDE_CODE_PREFIX" "$CLAUDE_CODE_PIN" 2>&1)"; then
+    c_red "  DirectSDK: could not install Claude Code $CLAUDE_CODE_PIN:"
+    printf '%s\n' "$out" | sed 's/^/    /' >&2
+    rc=1
+  fi
+  case "$out" in *INSTALLED*) c_grn "  Claude Code $CLAUDE_CODE_PIN installed" ;; esac
+  if [ "$rc" = 0 ]; then
+    c_grn "  DirectSDK plugin ${DIRECTSDK_COMMIT%"${DIRECTSDK_COMMIT#???????}"} in:$( printf ' %s' $profs)"
+  else
+    c_ylw "  DirectSDK is not ready; the rest of the stack goes ahead — amphoractl doctor"
+  fi
+  return 0
+}
+
 # Creates any configured profile Hermes does not have yet, with upstream's own command so
 # the result is a profile Hermes recognises, its bundled skills seeded. It has to happen
 # before start_dind: dind's subpath mounts need the folders to exist, and `profile create`
@@ -472,6 +620,12 @@ profile_secrets_set() {
       read -r -s -p "$k for profiles (Enter to skip; the profiles that need it stay off): " key; echo
       [ -n "$key" ] || { info "  $s skipped"; continue; }
     fi
+    # A Console API key bills the API, not the plan; the plugin refuses it at every turn.
+    if [ "$s" = claude_code_oauth_token ]; then
+      case "$key" in
+        sk-ant-api*) c_ylw "  $s: that is an API key — the token comes from 'claude setup-token'"; unset key; continue ;;
+      esac
+    fi
     # A placeholder ("n/a") would switch the profile on with a key its provider rejects.
     case "$key" in
       *[[:space:]]*) c_ylw "  $s: contains whitespace — not stored"; unset key; continue ;;
@@ -514,9 +668,10 @@ profiles_on_disk() {
 
 # doctor's section. 1 if anything fails.
 profiles_doctor() {
-  local bad=0 disk n g live plive s envkeys
+  local bad=0 disk n g live plive s envkeys dsdk
   echo "profiles"
   if ! running "$C_HERMES"; then c_ylw "  needs hermes running"; return 0; fi
+  dsdk="$(directsdk_profiles | tr '\n' ' ')"
   disk="$(profiles_on_disk | tr '\n' ' ')"
   if ! profiles_enabled; then
     if [ -z "${disk// /}" ]; then
@@ -586,6 +741,24 @@ profiles_doctor() {
         c_red "  $n — not signed in to $s — amphoractl profiles login $n"; bad=1
       fi
     done
+    # DirectSDK: the pinned plugin in this profile, the pinned Claude Code, and Hermes told
+    # where it is. Each is fixed by `up`, which installs both.
+    case " $dsdk " in
+      *" $n "*)
+        s="$(podman exec "$C_HERMES" cat "$DATA_ROOT/profiles/$n/plugins/$DIRECTSDK_DIR/.amphora-commit" </dev/null 2>/dev/null | tr -d '\r' || true)"
+        if [ "$s" != "$DIRECTSDK_COMMIT" ]; then
+          c_red "  $n — DirectSDK plugin ${s:-missing}, pinned ${DIRECTSDK_COMMIT%"${DIRECTSDK_COMMIT#???????}"} — amphoractl up"; bad=1
+        fi
+        s="$(podman exec "$C_HERMES" "$CLAUDE_CODE_BIN" --version </dev/null 2>/dev/null | tr -d '\r' || true)"
+        case "$s" in
+          "$CLAUDE_CODE_PIN"*) ;;
+          *) c_red "  $n — Claude Code ${s:-missing}, pinned $CLAUDE_CODE_PIN — amphoractl up"; bad=1 ;;
+        esac
+        if ! podman inspect "$C_HERMES" --format '{{range .Config.Env}}{{println .}}{{end}}' 2>/dev/null \
+             | grep -qx "CLAUDE_SUBSCRIPTION_DIRECTSDK_COMMAND=$CLAUDE_CODE_BIN"; then
+          c_red "  $n — Hermes was started without Claude Code's path — amphoractl up"; bad=1
+        fi ;;
+    esac
     for s in $(profile_keys "$n" 2>/dev/null); do
       s="$(profile_secret_of "$s")"
       if ! secret_exists "$s"; then

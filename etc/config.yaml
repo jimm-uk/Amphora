@@ -62,6 +62,22 @@ kanban:
   dispatch_in_gateway: false
   dispatch_profiles: []
 
+# DirectSDK, the Claude-subscription provider a profile may use (etc/profiles/README.md).
+# Inert unless a profile names it and `up` has installed the plugin there. Read from this
+# file (the default profile's), which a served profile cannot override:
+#   - extra_usage: stop. Past the plan limit a request is refused rather than billed as
+#     extra usage, and Anthropic may bill a third-party app from extra usage outright.
+#   - isolate_profile_logins: only a profile with its own token (CLAUDE_CODE_OAUTH_TOKEN,
+#     a podman secret) may use the subscription; the default and Codex have none.
+#   - max_concurrent: each Claude Code process takes ~250 MB of Hermes' memory limit.
+plugins:
+  entries:
+    claude-subscription-directsdk-experimental:
+      settings:
+        extra_usage: stop
+        isolate_profile_logins: true
+        max_concurrent: 2
+
 # Profiles (etc/profiles/README.md): with AMPHORA_PROFILES set, `config push` writes
 # multiplex_profiles: true and one Signal-group route per profile between these markers.
 # Empty otherwise. Each profile's own config is this file with its model blocks replaced
