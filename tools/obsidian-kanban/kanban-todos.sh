@@ -156,7 +156,11 @@ cmd_init() {
   [ -d "$VAULT_ROOT" ] || die "vault not found at $VAULT_ROOT"
   mkdir -p "$VAULT_KANBAN"
   local board="$VAULT_KANBAN/$BOARD_NAME"
-  if [ -e "$board" ]; then
+  # -L as well as -e: cp writes through a link, and a dangling one fails -e. The folder
+  # is the agent's to write, so a link here could name any file of yours.
+  if [ -L "$board" ]; then
+    c_red "  $board is a symlink — not touching it"
+  elif [ -e "$board" ]; then
     info "board already exists: $board"
   else
     cp "$HERE/Board.template.md" "$board"
@@ -164,6 +168,9 @@ cmd_init() {
   fi
   # Refreshed every time: these are the agent's rules, and a stale copy is worse than
   # none. Nothing else in the folder is ever overwritten.
+  # Removed first, for the same reason: cp onto a link the agent left would overwrite
+  # the file it points at.
+  rm -f "$VAULT_KANBAN/AGENT.md"
   cp "$HERE/AGENT.md" "$VAULT_KANBAN/AGENT.md"
   c_grn "wrote  $VAULT_KANBAN/AGENT.md"
   info "the agent reads that file at /mounts/kanban/AGENT.md"

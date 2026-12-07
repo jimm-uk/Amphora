@@ -133,6 +133,8 @@ snapshot_volume() {
     return 1
   fi
   podman rm -f "$helper" >/dev/null 2>&1 || true
+  # podman cp takes the mode from the helper's file, not from the umask.
+  chmod 600 "$out"
 }
 
 # created, not run: the archive has to be copied in before anything executes.
@@ -192,11 +194,16 @@ cmd_backup() {
       # a failure worth an error every morning.
       machine_running || { c_ylw "podman machine not running — backup skipped"; return 0; }
       mkdir -p "$BACKUP_DIR"
+      # Owner-only, set rather than left to the umask: the snapshots hold every session
+      # and the Signal identity keys. The folder's mode is what protects them; the
+      # archives are chmodded too in case one is ever copied out on its own.
+      chmod 700 "$BACKUP_DIR"
       backup_guard_gitignore
       local stamp dest v rc=0 stopped="" total cut keep
       stamp="$(date +%Y%m%d-%H%M%S)"
       dest="$BACKUP_DIR/$stamp"
       mkdir -p "$dest"
+      chmod 700 "$dest"
 
       # Quiesce. Hermes' state is SQLite; a tar taken mid-write can contain a torn
       # database that only announces itself at restore time, which is the worst possible

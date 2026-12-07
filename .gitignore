@@ -10,6 +10,8 @@ etc/amphora.local
 # still holds phone numbers and addresses and must never be committed.
 etc/hermes.local
 etc/mounts
+# The temporary copy `amphoractl mount rm` writes beside it; it holds every path in it.
+etc/mounts.tmp.*
 etc/feeds.csv
 # The list's tab-separated predecessor. A stale copy still names one machine's sources.
 etc/feeds.tsv
@@ -61,6 +63,9 @@ archive/
 # Session handovers. Each names real addresses, domains and numbers for one machine, and
 # each says in its own header that it stays out of git — this is what makes that true.
 HANDOVER-*.md
+
+# Local security review findings.
+/SECURITY-REVIEW.md
 
 # Scratch output from Claude Code sessions; not stack material.
 Claude outputs/

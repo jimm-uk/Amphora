@@ -22,12 +22,13 @@ block ID that its note does not. Notes are therefore written before the board, a
 
 import argparse
 import datetime
+import errno
 import os
 import signal
 import pathlib
 import re
 import secrets
-import shutil
+import stat
 import sys
 import tempfile
 
@@ -56,6 +57,39 @@ TODAY = datetime.date.today()
 
 class SkipFile(RuntimeError):
     """A file that changed underneath us, or an edit that failed its own audit."""
+
+
+def read_plain(path):
+    """Read a file as (text, stat), refusing anything but a plain file.
+
+    The board folder is the agent's to write, and this script runs as you, outside
+    every container, so a symlink planted there would aim the sweep at any file you can
+    read or write. O_NOFOLLOW refuses a link as the last component, O_NONBLOCK stops a
+    FIFO hanging the run, and fstat refuses whatever else is not a regular file. Every
+    read of the vault goes through here; every write goes through replace_atomically,
+    which renames over a name rather than opening it, so a link is replaced, not followed.
+    """
+    try:
+        fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise SkipFile("%s is a symlink — skipped" % path.name)
+        raise
+    with os.fdopen(fd, "r", encoding="utf-8") as fh:
+        st = os.fstat(fh.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            raise SkipFile("%s is not a plain file — skipped" % path.name)
+        return fh.read(), st
+
+
+def write_backup(path, text):
+    """Keep `.<name>.bak` beside a board, holding `text`.
+
+    By temp file and rename, never by opening the backup's name: a link the agent
+    planted under that name was followed by the copy this replaced, overwriting
+    whatever it pointed at with board text.
+    """
+    replace_atomically(path.with_name("." + path.name + ".bak"), text)
 
 
 def slug(name):
@@ -203,8 +237,10 @@ def scan_vault(vault, board_path, tag=DEFAULT_TAG):
         if board_dir is not None and md.resolve().parent == board_dir:
             continue
         try:
-            lines = md.read_text(encoding="utf-8").splitlines()
-        except (UnicodeDecodeError, OSError):
+            # A symlinked note is skipped, not followed: rglob does not descend into a
+            # linked folder, but it does yield a linked file.
+            lines = read_plain(md)[0].splitlines()
+        except (UnicodeDecodeError, OSError, SkipFile):
             continue
         if tag not in frontmatter_tags(lines):
             continue
@@ -256,7 +292,7 @@ def edit_note(path, edits, dry_run, backup=False):
     """
     if not edits:
         return
-    original = path.read_text(encoding="utf-8")
+    original, _ = read_plain(path)
     keep_final_newline = original.endswith("\n")
     lines = original.splitlines()
     out = list(lines)
@@ -275,7 +311,7 @@ def edit_note(path, edits, dry_run, backup=False):
         return
     text = "\n".join(out) + ("\n" if keep_final_newline else "")
     if backup:
-        shutil.copy2(path, path.with_name("." + path.name + ".bak"))
+        write_backup(path, original)
     replace_atomically(path, text)
 
 
@@ -309,8 +345,8 @@ class Board(object):
 
     def __init__(self, path):
         self.path = path
-        self.mtime = path.stat().st_mtime
-        text = path.read_text(encoding="utf-8")
+        text, st = read_plain(path)
+        self.mtime = st.st_mtime
         self.original = text
         self.trailing_newline = text.endswith("\n")
         self.header, self.columns, self.footer = [], [], []
@@ -401,14 +437,14 @@ class Board(object):
         rendered = self.render()
         if rendered == self.original:
             return
-        if self.path.stat().st_mtime != self.mtime:
+        if os.lstat(str(self.path)).st_mtime != self.mtime:
             raise SkipFile("the board changed while the vault was being scanned — "
                            "nothing written. Close it in Obsidian, or run again.")
         # The board is the one file here with no Obsidian history behind it, and column
         # placement exists nowhere else, so it keeps a backup.
         # A dotfile: Obsidian ignores those, so the backup stays out of the file
         # explorer, out of search and out of Sync, while still sitting beside the board.
-        shutil.copy2(self.path, self.path.with_name("." + self.path.name + ".bak"))
+        write_backup(self.path, self.original)
         replace_atomically(self.path, rendered)
 
 
@@ -449,8 +485,8 @@ def sibling_boards(board_path):
         if md.resolve() == board_path.resolve():
             continue
         try:
-            head = md.read_text(encoding="utf-8").split("\n", 20)
-        except (UnicodeDecodeError, OSError):
+            head = read_plain(md)[0].split("\n", 20)
+        except (UnicodeDecodeError, OSError, SkipFile):
             continue
         if not any(line.strip() == "kanban-plugin: board" for line in head[:20]):
             continue
@@ -710,7 +746,11 @@ def main():
     vault = args.vault.resolve()
     if not vault.is_dir():
         sys.exit("Not a directory: %s" % vault)
-    board_path = args.sync.resolve() if args.sync else None
+    # The folder is resolved, the board's own name is not: resolving it would follow a
+    # link the agent left in its place to whatever file it names.
+    board_path = args.sync.parent.resolve() / args.sync.name if args.sync else None
+    if board_path is not None and board_path.is_symlink():
+        sys.exit("Board is a symlink, not a file — refusing: %s" % board_path)
     if board_path is not None and not board_path.is_file():
         sys.exit("Board file not found: %s" % board_path)
 

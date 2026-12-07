@@ -186,7 +186,9 @@ build_signal_relay() {
 }
 
 # The sending allowlist. Its lists are fixed at create, so it is recreated whenever Hermes
-# is. The outbox is here only so a link in it can be recognised and refused.
+# is. It reads each attachment out of the outbox itself and passes the daemon its contents,
+# so the daemon never opens a path the agent can change (relay.py, outbox_files). Its
+# memory is sized for MAX_ATTACH in relay.py, held about three times over.
 start_signal_relay() {
   podman image exists "$IMG_SIGRELAY" || build_signal_relay
   signal_networks
@@ -197,7 +199,7 @@ start_signal_relay() {
     --network "$NET_SIGNAL:alias=signal-relay" --network "$NET_SIGNALD" \
     --restart unless-stopped \
     --read-only --cap-drop all --security-opt no-new-privileges \
-    --memory 128m \
+    --memory 256m \
     -v "$OUTBOX_HOST:$SB_OUTBOX:ro" \
     -e RELAY_ACCOUNT="$SIGNAL_ACCOUNT" \
     -e RELAY_ALLOWED="$SIGNAL_ALLOWED" \
@@ -210,6 +212,10 @@ start_signal_relay() {
 # out through amphora-dind onto amphora-net, so anything living there is reachable by IP
 # from the agent. The daemon is unauthenticated, so the only thing keeping anyone from the
 # bot's Signal identity is the absence of a route to it.
+#
+# No outbox: attachments arrive from the relay as data: URIs. Until 2026-12-07 the daemon
+# read the outbox by path, after the relay had checked it, and the agent could swap a link
+# in between and have the account keys sent.
 start_signal() {
   bind_source_check "$OUTBOX_HOST" "the outbox (AMPHORA_OUTBOX)" || return 1
   signal_networks
@@ -221,7 +227,6 @@ start_signal() {
     --restart unless-stopped \
     --memory 512m \
     -v "$VOL_SIGNAL:/var/lib/signal-cli" \
-    -v "$OUTBOX_HOST:$SB_OUTBOX:ro" \
     --tmpfs /tmp:exec \
     --entrypoint /bin/bash \
     "$IMG_SIGNAL" -c "$SIGNAL_WATCHDOG" signal-watchdog \

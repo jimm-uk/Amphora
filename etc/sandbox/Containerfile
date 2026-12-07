@@ -11,7 +11,7 @@
 #
 # Rebuild after editing:  ./bin/amphoractl build-sandbox
 
-ARG BASE=docker.io/nikolaik/python-nodejs:python3.11-nodejs20
+ARG BASE=docker.io/nikolaik/python-nodejs:python3.11-nodejs24
 FROM ${BASE}
 
 ARG HOST_UID

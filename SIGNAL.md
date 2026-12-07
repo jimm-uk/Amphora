@@ -63,7 +63,10 @@ what refuses: a message leaves only for a person on `AMPHORA_SIGNAL_ALLOWED` or 
   refused, linking a device included.
 - **Account IDs.** Hermes swaps a number for Signal's account ID before sending. The relay
   asks the daemon which number an ID belongs to, and refuses if it cannot tell.
-- **Files** come from the outbox only, and a link there is refused.
+- **Files** come from the outbox only. The relay opens each one itself, following no
+  link, and passes the daemon its contents as a `data:` URI (32 MiB per message). The daemon
+  does not mount the outbox. When it read files there by path, the agent could swap in a
+  link after the relay's check and have the account keys sent.
 - **Hermes has no route around it.** Even a compromised Hermes cannot reach the daemon,
   unless it takes the engine's VM first.
 - **Incoming messages** pass through untouched. The sender allowlist is still Hermes' job.

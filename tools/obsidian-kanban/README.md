@@ -210,6 +210,17 @@ feature working, not a leak, but it makes the note's tag the decision point — 
 granularity means tagging a note exposes every checklist item in it, not just the ones
 you had in mind.
 
+**The board folder is the agent's to write, and the sweep runs as you, so it follows no
+link it finds there.** A symlink the agent leaves in the folder is a real symlink on the
+Mac. Until 2026-12-07 the sweep followed them. A link planted as `.Board.md.bak` turned the
+board backup into an overwrite of any file you can write, and the board path itself was
+resolved through a link. Now every read refuses anything but a plain file (`read_plain`:
+`O_NOFOLLOW`, then `fstat`). Every write, backups included, goes by temp file and rename,
+which replaces a link rather than following it. The board named by `--sync` is refused
+if it is a link, and the scan skips linked notes. `init` removes `AGENT.md` before copying
+it and will not seed a board over a link. Keep these guards in any edit: what defeats them
+is a plain `open()`, `read_text()`, `shutil.copy` or `resolve()` on a path in that folder.
+
 `AGENT.md` in this directory is what the agent is told. `init` copies it beside the
 board and overwrites it on every run, so it cannot drift. It is rules only; this file is
 the explanation.

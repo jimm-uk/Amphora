@@ -115,7 +115,8 @@ The boundaries the design relies on, from the outside in:
 | Messages someone new on Signal | The relay passes on messages only to listed people and groups, and only the calls Hermes makes. Neither the sandbox nor Hermes has a route to the daemon | `doctor` (an unlisted number and a forbidden call are refused; addresses probed) |
 | Talks to the Signal daemon or the relay directly | Separate networks, membership `hermes` plus that service only | `doctor` |
 | Rewrites what enforces its limits | The control script, sweep and research checker live above the mount. The research shim looks for the checker only above the projects folder, so a copy planted in a project is never used | Construction |
-| Reaches files beyond what it was given | Mounts come from one list (`etc/mounts`) that writes both hops. `mount add` refuses the checkout, the runtime folder, the snapshots, the outbox, `$HOME` itself and the vault as a whole, after resolving symlinks. Read-only mounts are enforced by the mount itself | `doctor` (reads modes back off the running sandbox) |
+| Reaches files beyond what it was given | Mounts come from one list (`etc/mounts`) that writes both hops. `mount add`, and every load of the list, refuse the checkout, the runtime folder, the snapshots, the outbox, `$HOME` itself and the vault as a whole, after resolving symlinks. The load also refuses a bad name or an unknown mode. Read-only mounts are enforced by the mount itself | `doctor` (reads modes back off the running sandbox; fails on a refused entry) |
+| Uses a symlink to aim something outside the sandbox at another file | The agent's symlinks in a mounted folder are real symlinks on the Mac. The Kanban sweep, which runs as the person, reads only plain files and writes by temp file and rename, so it never follows a link. The Signal relay opens attachments without following links and passes the daemon their bytes. The daemon does not mount the outbox | Construction (`read_plain` in the sweep, `outbox_open` in the relay); `doctor` (the daemon has no outbox) |
 | Reads the notes vault | Only `<vault>/Kanban` is bound, plus any vault folder the person adds with `mount add`. A note's checklist reaches the board only if the person tags the note `_TODO`, at note granularity | Tagging and mounting are the person's decisions |
 | Gains root | No sudo or setuid in the image. The uid is baked in at build time | Image build |
 | Runs code in the Hermes container, beside the secrets and the engine's certs | Toolsets that execute there (`browser`, `connections`, `catalog`, `computer_use`) are disabled. A Hermes release can add another | `doctor` (live config; scripts, hooks, plugins and MCP servers) |
@@ -135,6 +136,7 @@ The boundaries the design relies on, from the outside in:
 
 | Threat | Control | Checked by |
 |---|---|---|
+| Another user of the Mac reads a snapshot | `backup` makes the snapshot folder owner-only (700) and each archive 600 | `doctor` (warns if the folder is readable by others) |
 | A snapshot is committed to git | The root `.gitignore`, a self-ignoring `backups/.gitignore`, and `doctor` | `doctor` (the only backup finding that fails) |
 | Per-machine details are committed | `etc/amphora.local`, `etc/mounts`, `etc/feeds.csv`, `.amphora-stack`, handovers and scratch output are all ignored. Secrets never enter the checkout | `.gitignore` |
 | The volumes are deleted | `nuke` prompts. Snapshots, optionally nightly through launchd, are the recovery. `podman machine reset` and `rm` do not prompt | `doctor` (snapshot age) |
@@ -147,8 +149,8 @@ The boundaries the design relies on, from the outside in:
 | **Agent sandbox** | Everything under `/projects` and `/mounts`, read and write as mounted. The network. Text that Hermes sends to allowlisted recipients | Credentials, the Signal daemon, the relay, the engine, the Mac outside the mounts, vault folders that are not mounted |
 | **amphora-dind** | Root in the VM: every container, every volume (Hermes state, Signal keys), and the shared folders as the Mac user | The Mac outside its shares, the checkout, `amphora.local`, the snapshots |
 | **hermes** | Every secret, the dind engine (so the same reach as dind, the Signal daemon included), the mailbox directly, around the relay | The same as dind |
-| **amphora-signal-relay** | The Signal daemon, and the outbox read-only | Hermes, the agent, the mailbox |
-| **amphora-signal** | The bot's Signal identity: read its messages, send as it. The outbox, read-only | Hermes, the agent, the mailbox |
+| **amphora-signal-relay** | The Signal daemon, and the outbox read-only. It reads attachments and passes their bytes on | Hermes, the agent, the mailbox |
+| **amphora-signal** | The bot's Signal identity: read its messages, send as it | Hermes, the agent, the mailbox, the outbox (attachments arrive as bytes from the relay) |
 | **amphora-mail** | The mailbox password, any recipient | Hermes' other secrets, the agent |
 | **amphora-feeds** | Write into the feed inbox (the same reach as a hostile feed), outbound requests | Secrets, other networks |
 | **An allowlisted Signal or email account** | An authenticated injection channel into the agent | Beyond what the agent itself can do |

@@ -40,12 +40,45 @@ mounts_parse() {
   ' "$MOUNTS_FILE"
 }
 
+# Each entry is checked as it is loaded, not only by `mount add`: the file is meant to be
+# edited by hand too, and a protected folder, a name that escapes /mounts or a mistyped
+# mode is as dangerous typed in an editor as on the command line. An unknown mode used to
+# become a writable bind. A refused entry is dropped, so the dind binds, the generated
+# docker_volumes and `shares` all leave it out alike; doctor fails while MOUNT_REFUSED is
+# non-zero. `load_mounts all` keeps refused entries for `mount add` and `mount rm`, which
+# must still see them to avoid a duplicate name or to remove one.
+MOUNT_REFUSED=0
+mount_entry_refusal() {
+  local n="$1" p="$2" m="$3" cp
+  mount_name_ok "$n" || { echo "'$n' is not a usable name under $SB_MOUNTS"; return 0; }
+  case "$m" in
+    ''|ro) ;;
+    *) echo "unknown mode '$m' — the third field is 'ro' or nothing"; return 0 ;;
+  esac
+  case "$p" in
+    /*) ;;
+    *) echo "'$p' is not an absolute path"; return 0 ;;
+  esac
+  # Canonicalised as `mount add` does, because the refusals are prefix comparisons. A
+  # folder that has gone is checked as written; build_mount_binds skips it anyway.
+  cp="$p"
+  if [ -d "$p" ]; then cp="$(cd "$p" && pwd -P)"; fi
+  mount_source_refusal "$cp" && return 0
+  return 1
+}
+
 load_mounts() {
-  MOUNT_NAMES=(); MOUNT_PATHS=(); MOUNT_MODES=(); MOUNT_COUNT=0
-  local n p m
+  local keep_all="${1:-}"
+  MOUNT_NAMES=(); MOUNT_PATHS=(); MOUNT_MODES=(); MOUNT_COUNT=0; MOUNT_REFUSED=0
+  local n p m why
   while IFS=$'\t' read -r n p m; do
     [ -n "$n" ] || continue
     case "$p" in "~/"*) p="$HOME/${p#\~/}" ;; esac
+    if [ "$keep_all" != "all" ] && why="$(mount_entry_refusal "$n" "$p" "$m")"; then
+      c_red "  etc/mounts: ignoring '$n' — refusing $why" >&2
+      MOUNT_REFUSED=$((MOUNT_REFUSED + 1))
+      continue
+    fi
     MOUNT_NAMES+=("$n"); MOUNT_PATHS+=("$p"); MOUNT_MODES+=("$m")
     MOUNT_COUNT=$((MOUNT_COUNT + 1))
   done <<EOF
@@ -187,7 +220,7 @@ mount_add() {
   fi
   mount_name_ok "$name" \
     || die "'$name' will not do as a folder name under $SB_MOUNTS — pass one explicitly"
-  load_mounts
+  load_mounts all
   i=0
   while [ "$i" -lt "$MOUNT_COUNT" ]; do
     if [ "${MOUNT_NAMES[$i]}" = "$name" ]; then
@@ -258,10 +291,14 @@ mount_rm() {
   local want="${1:-}" name tmp
   [ -n "$want" ] || die "usage: amphoractl mount rm <name | path>"
   [ -f "$MOUNTS_FILE" ] || die "no mounts configured — $MOUNTS_FILE does not exist"
-  load_mounts
+  load_mounts all
   name="$(mount_resolve "$want")" \
     || die "nothing configured matches '$want' — amphoractl mount ls"
   tmp="$MOUNTS_FILE.tmp.$$"
+  # It holds every path in the list; an interrupted run would otherwise leave it beside
+  # etc/mounts. .gitignore covers the name too.
+  trap "rm -f $(printf '%q' "$tmp")" EXIT
+  trap 'exit 130' INT TERM
   awk -v want="$name" '
     BEGIN { FS = "\t" }
     { line = $0; sub(/\r$/, "", line) }
@@ -276,6 +313,7 @@ mount_rm() {
     }
   ' "$MOUNTS_FILE" > "$tmp"
   mv "$tmp" "$MOUNTS_FILE"
+  trap - EXIT INT TERM
   c_grn "removed '$name'  ($(mount_sandbox_path "$name"))"
   info "still mounted in the running stack until: amphoractl up"
 }

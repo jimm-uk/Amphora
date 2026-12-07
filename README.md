@@ -153,7 +153,7 @@ sequenceDiagram
     M-->>H: reply with MEDIA:/mounts/outbox/report.pdf
     H->>O: file exists? (read-only)
     H->>S: send text and path
-    S->>O: read report.pdf (read-only)
+    S->>O: relay reads report.pdf (read-only), hands the daemon its bytes
     S-->>You: reply with attachment
 ```
 

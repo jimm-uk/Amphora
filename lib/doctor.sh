@@ -168,6 +168,11 @@ cmd_doctor() {
   echo "exposed directories"
   build_exposures
   print_exposures
+  if [ "$MOUNT_REFUSED" -gt 0 ]; then
+    c_red "  etc/mounts has $MOUNT_REFUSED entry(ies) refused above — not mounted"
+    info "  fix the line, or remove it: amphoractl mount rm <name>"
+    ok=1
+  fi
   if ! running "$C_DIND"; then
     c_ylw "  dind is down, so none of these binds can be checked"
   else
@@ -362,11 +367,23 @@ EOF
   fi
 
   # The sandbox half of the outbox is covered by the exposure check above. The other
-  # half is hermes and amphora-signal, which read it at the same path to send a file.
-  # Read off the containers rather than assumed from the flags.
+  # half is hermes and the Signal relay, which read it at the same path to send a file.
+  # The Signal daemon must not have it: the relay hands it file contents, and a path it
+  # could open would bring back the race the relay closes. Read off the containers
+  # rather than assumed from the flags.
   echo "outbox"
   local ob_c ob_mounts
-  for ob_c in "$C_HERMES" "$C_SIGNAL" "$C_SIGRELAY"; do
+  if signal_enabled && running "$C_SIGNAL"; then
+    ob_mounts="$(podman inspect "$C_SIGNAL" --format '{{range .Mounts}}{{.Destination}} {{end}}' 2>/dev/null || true)"
+    case " $ob_mounts " in
+      *" $SB_OUTBOX "*)
+        c_red "  $C_SIGNAL has $SB_OUTBOX — the daemon must not read the outbox"
+        info "  the container predates the relay's inline attachments — amphoractl up"
+        ok=1 ;;
+      *) c_grn "  $C_SIGNAL has no $SB_OUTBOX (the relay sends file contents)" ;;
+    esac
+  fi
+  for ob_c in "$C_HERMES" "$C_SIGRELAY"; do
     if [ "$ob_c" != "$C_HERMES" ] && ! signal_enabled; then continue; fi
     if ! running "$ob_c"; then continue; fi
     ob_mounts="$(podman inspect "$ob_c" --format '{{range .Mounts}}{{.Destination}}:{{.RW}} {{end}}' 2>/dev/null || true)"
@@ -459,6 +476,14 @@ EOF
       info "fix: restore the 'backups/' line in .gitignore, then amphoractl backup"
       ok=1
     fi
+  fi
+  # Read off ls rather than stat, whose flags BSD and GNU spell differently.
+  if [ -d "$BACKUP_DIR" ]; then
+    case "$(ls -ld "$BACKUP_DIR" 2>/dev/null)" in
+      drwx------*) c_grn "  $BACKUP_DIR is private to you" ;;
+      *) c_ylw "  $BACKUP_DIR can be read by other users of this Mac"
+         info "fix: chmod 700 '$BACKUP_DIR' (the next amphoractl backup does it too)" ;;
+    esac
   fi
   if [ "$RUNTIME_DIR" != "$STACK_DIR" ] \
      && git -C "$RUNTIME_DIR" rev-parse --show-toplevel >/dev/null 2>&1; then

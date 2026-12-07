@@ -5,9 +5,12 @@ interface on. A message leaves only for a person or group on the lists, and only
 Hermes' adapter makes are passed on: each is checked parameter by parameter and rebuilt, never
 forwarded as it came. Incoming messages pass through untouched. Rationale: SIGNAL.md.
 """
+import base64
+import errno
 import http.client
 import http.server
 import json
+import mimetypes
 import os
 import re
 import stat
@@ -22,6 +25,10 @@ OUTBOX = os.environ.get("RELAY_OUTBOX", "/mounts/outbox")
 PORT = int(os.environ.get("RELAY_PORT", "8080"))
 
 MAX_BODY = 1024 * 1024
+# Attachments travel inline (below), so the relay holds each send in memory about three
+# times over: the bytes, their base64 and the JSON around it. Its --memory in
+# lib/signal.sh is sized for this; raise both together.
+MAX_ATTACH = 32 * 1024 * 1024
 RPC_TIMEOUT = 600        # a large attachment takes signal-cli minutes
 EVENT_TIMEOUT = 300      # longer than the daemon's keep-alive, so silence means it has gone
 REFUSED = -32001
@@ -173,21 +180,64 @@ def attachment_id(v):
     return v
 
 
+def outbox_open(p):
+    """Open an outbox file, following no link on the way to it, and return its fd.
+
+    Walked one component at a time from the outbox itself, each with O_NOFOLLOW, so a
+    folder in the path cannot be swapped for a link either. O_NONBLOCK keeps a FIFO from
+    hanging the request; fstat refuses whatever is not a plain file.
+    """
+    parts = p[len(OUTBOX) + 1:].split("/")
+    if not all(parts) or any(x in (".", "..") for x in parts):
+        raise Refused("attachment outside the outbox")
+    fd = os.open(OUTBOX, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in parts[:-1]:
+            nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = nxt
+        f = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+    finally:
+        os.close(fd)
+    if not stat.S_ISREG(os.fstat(f).st_mode):
+        os.close(f)
+        raise Refused("attachment is not a plain file")
+    return f
+
+
+def data_uri(name, data):
+    """RFC 2397, with signal-cli's filename parameter (0.10.8 and later)."""
+    mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
+    name = re.sub(r"[^A-Za-z0-9._-]", "_", name)[:200] or "attachment"
+    return f"data:{mime};filename={name};base64," + base64.b64encode(data).decode("ascii")
+
+
 def outbox_files(v):
-    """Files in the outbox only. The agent writes that folder, so a link in it could name
-    the account keys beside the daemon: the path is resolved, and must not have moved."""
-    root = os.path.realpath(OUTBOX)
+    """Files in the outbox only, passed to the daemon as their contents, never as paths.
+
+    The agent writes the outbox, so whatever a path named when it was checked, it could
+    name something else by the time the daemon opened it: a link swapped in between
+    could send the account keys beside the daemon. So the relay reads each file itself,
+    through outbox_open, and sends the bytes as a data: URI. The daemon does not mount
+    the outbox at all.
+    """
+    out, total = [], 0
     for p in texts(v):
         if not p.startswith(OUTBOX + "/") or os.path.normpath(p) != p or "\0" in p:
             raise Refused("attachment outside the outbox")
         try:
-            ok = (os.path.realpath(p) == root + p[len(OUTBOX):]
-                  and stat.S_ISREG(os.lstat(p).st_mode))
-        except (OSError, ValueError):
-            ok = False
-        if not ok:
-            raise Refused("attachment is missing, or not a plain file in the outbox")
-    return v
+            f = outbox_open(p)
+        except OSError as e:
+            if e.errno == errno.ELOOP or e.errno == errno.ENOTDIR:
+                raise Refused("attachment is a link, or under one")
+            raise Refused("attachment is missing")
+        with os.fdopen(f, "rb") as fh:
+            data = fh.read(MAX_ATTACH + 1 - total)
+        total += len(data)
+        if total > MAX_ATTACH:
+            raise Refused(f"attachments over {MAX_ATTACH // (1024 * 1024)} MiB")
+        out.append(data_uri(p.rsplit("/", 1)[1], data))
+    return out
 
 
 TARGET = {"recipient": people, "groupId": group}
