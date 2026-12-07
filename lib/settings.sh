@@ -111,9 +111,9 @@ IMG_SANDBOX="${AMPHORA_SANDBOX_IMAGE:-amphora-sandbox:local}"
 # the tag beside it; empty means the tag alone, and build-sandbox says so.
 # scripts/pin-sandbox-images.sh pulls both tags into dind and writes and commits the pins.
 SANDBOX_PY_TAG="docker.io/library/python:3.11-bookworm"
-SANDBOX_PY_PIN=""
+SANDBOX_PY_PIN="sha256:44a0a52367a650db49c0a09d2ecf3abf3940061538a3ec6ae456ba251bd3b149"  # 2026-12-07
 SANDBOX_NODE_TAG="docker.io/library/node:24-bookworm-slim"
-SANDBOX_NODE_PIN=""
+SANDBOX_NODE_PIN="sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f"  # 2026-12-07
 SANDBOX_BASE="${AMPHORA_SANDBOX_BASE:-$SANDBOX_PY_TAG${SANDBOX_PY_PIN:+@$SANDBOX_PY_PIN}}"
 SANDBOX_NODE="${AMPHORA_SANDBOX_NODE:-$SANDBOX_NODE_TAG${SANDBOX_NODE_PIN:+@$SANDBOX_NODE_PIN}}"
 
