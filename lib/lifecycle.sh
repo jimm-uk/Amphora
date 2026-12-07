@@ -152,11 +152,14 @@ build_sandbox() {  local f log
   [ -f "$f" ] || die "etc/sandbox/Containerfile missing"
   log="/tmp/amphoractl-sandbox-build.$$.log"
   info "building $IMG_SANDBOX for uid $HOST_UID:$HOST_GID"
+  case "$SANDBOX_BASE" in *@sha256:*) ;; *) c_ylw "  $SANDBOX_BASE is not pinned by digest — SANDBOX_PY_PIN in lib/settings.sh" ;; esac
+  case "$SANDBOX_NODE" in *@sha256:*) ;; *) c_ylw "  $SANDBOX_NODE is not pinned by digest — SANDBOX_NODE_PIN in lib/settings.sh" ;; esac
   # Dockerfile on stdin: no build context is needed and none is sent.
   if ! podman exec -i "$C_DIND" docker build \
        --build-arg "HOST_UID=$HOST_UID" \
        --build-arg "HOST_GID=$HOST_GID" \
        --build-arg "BASE=$SANDBOX_BASE" \
+       --build-arg "NODE=$SANDBOX_NODE" \
        -t "$IMG_SANDBOX" - < "$f" > "$log" 2>&1; then
     tail -40 "$log" >&2
     rm -f "$log"

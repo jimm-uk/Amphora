@@ -105,9 +105,18 @@ IMG_DIND="${AMPHORA_DIND_IMAGE:-docker.io/library/docker:dind}"
 # The sandbox image is built locally so the macOS user's UID/GID can be baked into
 # it — see etc/sandbox/Containerfile and "user mapping" below.
 IMG_SANDBOX="${AMPHORA_SANDBOX_IMAGE:-amphora-sandbox:local}"
-# Node 24 LTS (supported to 2028-04); Node 20 reached end of life on 2026-04-30. A tag,
-# not yet a digest: pin it as `...:python3.11-nodejs24@sha256:<digest>` once pulled.
-SANDBOX_BASE="${AMPHORA_SANDBOX_BASE:-docker.io/nikolaik/python-nodejs:python3.11-nodejs24}"
+# The sandbox's two official images (etc/sandbox/Containerfile): Python as the base, Node's
+# binaries copied in. Both bookworm, which the Containerfile depends on. Node 24 LTS is
+# supported to 2028-04; Node 20 reached end of life on 2026-04-30. A pin is the digest of
+# the tag beside it; empty means the tag alone, and build-sandbox says so. Find one with
+#   podman --connection amphora-root pull <tag>
+#   podman --connection amphora-root image inspect --format '{{index .RepoDigests 0}}' <tag>
+SANDBOX_PY_TAG="docker.io/library/python:3.11-bookworm"
+SANDBOX_PY_PIN=""
+SANDBOX_NODE_TAG="docker.io/library/node:24-bookworm-slim"
+SANDBOX_NODE_PIN=""
+SANDBOX_BASE="${AMPHORA_SANDBOX_BASE:-$SANDBOX_PY_TAG${SANDBOX_PY_PIN:+@$SANDBOX_PY_PIN}}"
+SANDBOX_NODE="${AMPHORA_SANDBOX_NODE:-$SANDBOX_NODE_TAG${SANDBOX_NODE_PIN:+@$SANDBOX_NODE_PIN}}"
 
 # User mapping: everything the agent writes into /workspace is owned by these ids,
 # so files land on the Mac owned by you. Do NOT use Hermes'

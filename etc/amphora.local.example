@@ -97,7 +97,10 @@
 # Image overrides. Hermes is pinned in lib/settings.sh; setting it here overrides that pin,
 # later ones included, so prefer changing the pin.
 #AMPHORA_HERMES_IMAGE=docker.io/nousresearch/hermes-agent@sha256:<digest>
-#AMPHORA_SANDBOX_BASE=docker.io/nikolaik/python-nodejs:python3.11-nodejs24
+# The sandbox's Python base and the image its Node is copied from. Both must be the same
+# Debian release as each other; prefer changing the pins in lib/settings.sh.
+#AMPHORA_SANDBOX_BASE=docker.io/library/python:3.11-bookworm@sha256:<digest>
+#AMPHORA_SANDBOX_NODE=docker.io/library/node:24-bookworm-slim@sha256:<digest>
 #AMPHORA_DIND_IMAGE=docker.io/library/docker:dind
 #AMPHORA_SEARXNG_IMAGE=docker.io/searxng/searxng:latest
 

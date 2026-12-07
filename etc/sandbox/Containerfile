@@ -11,7 +11,15 @@
 #
 # Rebuild after editing:  ./bin/amphoractl build-sandbox
 
-ARG BASE=docker.io/nikolaik/python-nodejs:python3.11-nodejs24
+# Two official images, both pinned by digest in lib/settings.sh: Python's full Debian
+# image as the base, and Node's binaries copied in from Node's own image. Until
+# 2026-12-07 this was nikolaik/python-nodejs, one person's community build of the same
+# thing, by moving tag. Both must name the same Debian release (bookworm), since node is
+# linked against the base's glibc and libstdc++. No defaults, as with HOST_UID: a build
+# that bypasses amphoractl fails rather than taking whatever the tags point at today.
+ARG BASE
+ARG NODE
+FROM ${NODE} AS node
 FROM ${BASE}
 
 ARG HOST_UID
@@ -19,6 +27,17 @@ ARG HOST_GID
 ARG USERNAME=agent
 
 USER root
+
+# node, npm, npx and corepack, as the Node image lays them out. corepack supplies yarn and
+# pnpm on first use (they are not baked in); Node 24 is the last line that bundles it.
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN set -eux; \
+    ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm; \
+    ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx; \
+    ln -s ../lib/node_modules/corepack/dist/corepack.js /usr/local/bin/corepack; \
+    corepack enable; \
+    node --version; npm --version
 
 # groupadd -o because macOS `staff` is GID 20, which already exists in Debian as
 # `dialout`. Numeric ownership is what matters; the name is cosmetic.
@@ -73,6 +92,7 @@ RUN pip install --no-cache-dir \
 # No bytecode caches: they land as __pycache__ beside the agent's scripts in /projects.
 ENV HOME="/home/${USERNAME}" \
     PYTHONDONTWRITEBYTECODE=1 \
+    COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
     NPM_CONFIG_PREFIX="/home/${USERNAME}/.npm-global" \
     PATH="/home/${USERNAME}/.npm-global/bin:/home/${USERNAME}/.local/bin:${PATH}"
 
