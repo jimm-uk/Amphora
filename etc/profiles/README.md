@@ -23,7 +23,9 @@ variable, lower-cased: `openrouter_api_key`, `anthropic_api_key`, or a custom pr
 it. Every profile key is optional: a profile whose keys are not all stored is off. It is
 not created, routed or given a key, its group's messages go to the default profile, and
 `up`, `doctor` and `config push` say so and carry on. Store the key and run `up` to turn
-it on. OpenRouter's key is the default profile's own, so `secrets set` still requires it.
+it on; enter `-` for a stored key to remove it, and run `up` to turn the profile off. A
+placeholder such as `n/a` is refused, because it would turn the profile on with a key its
+provider rejects. OpenRouter's key is the default profile's own, so `secrets set` still requires it.
 Hermes reads the keys from files under `/run/secrets` in its container, through a
 `secrets.command` helper that `config push` generates into the profile's config.
 

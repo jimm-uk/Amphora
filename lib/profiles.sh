@@ -451,7 +451,8 @@ push_profiles() {
 
 # `secrets set profiles`: each key a profile needs, beyond the OpenRouter one `secrets set`
 # already asks for. Enter keeps a key that is already stored, and skips one that is not:
-# every profile key is optional, and a profile without its keys is simply off.
+# every profile key is optional, and a profile without its keys is simply off. "-"
+# removes a stored key; anything too short to be a key is refused rather than stored.
 profile_secrets_set() {
   profiles_enabled || die "AMPHORA_PROFILES is not set — nothing needs a key"
   profiles_check || die "fix AMPHORA_PROFILES and etc/profiles/ first"
@@ -460,11 +461,23 @@ profile_secrets_set() {
     [ "$s" = openrouter_api_key ] && continue
     k="$(printf '%s' "$s" | tr '[:lower:]' '[:upper:]')"
     if secret_exists "$s"; then
-      read -r -s -p "$k for profiles (Enter keeps the stored one): " key; echo
+      read -r -s -p "$k for profiles (Enter keeps the stored one, - removes it): " key; echo
       [ -n "$key" ] || { asked=1; continue; }
+      if [ "$key" = "-" ]; then
+        podman secret rm "$s" >/dev/null
+        info "  $s removed; the profiles that need it go off at the next up"
+        asked=1; continue
+      fi
     else
       read -r -s -p "$k for profiles (Enter to skip; the profiles that need it stay off): " key; echo
       [ -n "$key" ] || { info "  $s skipped"; continue; }
+    fi
+    # A placeholder ("n/a") would switch the profile on with a key its provider rejects.
+    case "$key" in
+      *[[:space:]]*) c_ylw "  $s: contains whitespace — not stored"; unset key; continue ;;
+    esac
+    if [ "${#key}" -lt 20 ]; then
+      c_ylw "  $s: too short for an API key — not stored"; unset key; continue
     fi
     printf '%s' "$key" | podman secret create --replace "$s" - >/dev/null
     unset key
