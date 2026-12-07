@@ -108,9 +108,8 @@ IMG_SANDBOX="${AMPHORA_SANDBOX_IMAGE:-amphora-sandbox:local}"
 # The sandbox's two official images (etc/sandbox/Containerfile): Python as the base, Node's
 # binaries copied in. Both bookworm, which the Containerfile depends on. Node 24 LTS is
 # supported to 2028-04; Node 20 reached end of life on 2026-04-30. A pin is the digest of
-# the tag beside it; empty means the tag alone, and build-sandbox says so. Find one with
-#   podman --connection amphora-root pull <tag>
-#   podman --connection amphora-root image inspect --format '{{index .RepoDigests 0}}' <tag>
+# the tag beside it; empty means the tag alone, and build-sandbox says so.
+# scripts/pin-sandbox-images.sh pulls both tags into dind and writes and commits the pins.
 SANDBOX_PY_TAG="docker.io/library/python:3.11-bookworm"
 SANDBOX_PY_PIN=""
 SANDBOX_NODE_TAG="docker.io/library/node:24-bookworm-slim"
