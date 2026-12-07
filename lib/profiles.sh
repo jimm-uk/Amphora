@@ -868,7 +868,7 @@ profiles_doctor() {
   done
   if [ "$bad" = 0 ]; then
     n="$(profile_ready_names | tr '\n' ' ')"
-    if [ -n "$n" ]; then c_grn "  $n— routed, keys and sign-ins in place, toolsets off"; fi
+    if [ -n "$n" ]; then c_grn "  ${n}— routed, keys and sign-ins in place, toolsets off"; fi
   fi
   return $bad
 }
