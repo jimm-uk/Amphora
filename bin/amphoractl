@@ -63,8 +63,8 @@ legacy_settings_check
 # Everything else is in lib/, one file per subsystem, beside bin/ and so above the mount
 # like the rest of the checkout. The order matters only for settings read at load time:
 # settings.sh first, then signal.sh and email.sh, which extend SECRET_MAP and supply the
-# volume backup.sh snapshots. Functions may call across files in any order.
-for _lib in settings signal email feeds common machine mounts doctor lifecycle backup deploy; do
+# volume backup.sh snapshots, then profiles.sh, which extends DATA_SHARED. Functions may call across files in any order.
+for _lib in settings signal email profiles feeds common machine mounts doctor lifecycle backup deploy; do
   # shellcheck disable=SC1090
   . "$STACK_DIR/lib/$_lib.sh"
 done
@@ -78,6 +78,7 @@ amphoractl — Amphora: a containerised Hermes Agent on local Podman
   secrets set       store the OpenRouter key + dashboard login in podman's secret store,
                     and the mailbox app password when AMPHORA_EMAIL_ADDRESS is set
   secrets set email the mailbox app password alone
+  secrets set profiles  the keys the profiles in AMPHORA_PROFILES need (etc/profiles/README.md)
   secrets list|rm
   up                start the inner engine and Hermes, push etc/config.yaml
   down              stop and remove both containers (state kept)

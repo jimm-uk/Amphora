@@ -33,7 +33,12 @@ BACKUP_KEEP="${AMPHORA_BACKUP_KEEP:-14}"
 # grow new state directories in versions we have not seen; an allowlist would drop them
 # silently, whereas a denylist that falls behind only makes the archive bigger. If you
 # add a path here, be certain the agent can rebuild it without you.
-BACKUP_EXCLUDE="${AMPHORA_BACKUP_EXCLUDE:-./home/.cache ./home/.npm ./.cache ./lazy-packages ./.local/share ./.cua-driver/packages ./bin ./skills/.hub/index-cache ./cache/web ./cache/uv ./installs}"
+#
+# Each profile (lib/profiles.sh) keeps the same caches in its own home, so the per-home
+# ones are listed again under ./profiles/*/. Busybox tar matches excludes as patterns, so
+# the wildcard covers every profile. State in a profile — its state.db, memories, skills,
+# SOUL.md — is kept like the default's.
+BACKUP_EXCLUDE="${AMPHORA_BACKUP_EXCLUDE:-./home/.cache ./home/.npm ./.cache ./lazy-packages ./.local/share ./.cua-driver/packages ./bin ./skills/.hub/index-cache ./cache/web ./cache/uv ./installs ./profiles/*/home/.cache ./profiles/*/home/.npm ./profiles/*/.cache ./profiles/*/skills/.hub/index-cache ./profiles/*/cache/web}"
 
 # Excludes are a property of ONE volume, never of backups in general. Both volumes have a
 # ./.local/share: in hermes-data it is uv and tirith toolchains, and in amphora-signal-data

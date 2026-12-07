@@ -1,0 +1,19 @@
+# The `codex` profile: OpenAI's API with an API key, not the Codex sign-in. Upstream's
+# openai-codex provider is OAuth only and keeps a refreshing token in the profile's
+# auth.json, so in plain text in the volume and every snapshot.
+# `custom` with key_env reads OPENAI_API_KEY from the profile's own secret scope.
+#
+# GPT-6.2 Sol at medium reasoning effort. Effort is agent.reasoning_effort, in the agent
+# block, which a profile may not override (it holds disabled_toolsets), and etc/config.yaml
+# does not set it, so Hermes' default applies; medium is the model's default too.
+# `/reasoning` in the group shows or changes it for a session.
+model:
+  provider: custom
+  base_url: https://api.openai.com/v1
+  key_env: OPENAI_API_KEY
+  default: gpt-6.2-sol
+
+# No fallbacks: a weaker model taking over mid-task can wreck a coding project, so a
+# failed turn is better than a substituted one. Auxiliary tasks (titles, compression,
+# approval, vision) are still inherited, on GLM 5.3 Flash via OpenRouter.
+fallback_providers: []

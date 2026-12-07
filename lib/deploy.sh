@@ -39,7 +39,7 @@ deploy_needs() {
       '') ;;
       lib/doctor.sh|lib/deploy.sh)                 DEPLOY_OTHER=1 ;;
       bin/amphoractl|lib/*|etc/mail/*|etc/signal/*|etc/feeds/*|etc/searxng/*) DEPLOY_UP=1 ;;
-      etc/config.yaml)                             DEPLOY_CFG=1 ;;
+      etc/config.yaml|etc/profiles/*)              DEPLOY_CFG=1 ;;
       etc/sandbox/*)                               DEPLOY_SB=1 ;;
       *)                                           DEPLOY_OTHER=1 ;;
     esac

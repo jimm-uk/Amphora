@@ -37,6 +37,7 @@ route to the things that enforce its limits.
 | Hermes state: sessions, memories, skills | `hermes-data` volume; snapshots in `<runtime>/backups/` | A complete record of everything the agent was told |
 | Signal identity keys | `amphora-signal-data` volume | Whoever holds them can read and send as the bot. The only state that cannot be rebuilt |
 | Credentials: OpenRouter key, dashboard login, mailbox app password | podman secret store, injected as env into `hermes` (and `amphora-mail`) | Spend, dashboard access, the mailbox |
+| Profile keys: Anthropic, OpenAI, and OpenRouter again (only when `AMPHORA_PROFILES` is set) | podman secret store, mounted as 0400 files under `/run/secrets` in `hermes` | Spend on each provider |
 | The Mac's files | The Mac's disk | Only what the machine shares is reachable from the VM |
 | The person's other accounts: personal Signal, personal mailbox | Elsewhere | Must not be involved at all |
 | Control code and its configuration: `bin/`, `lib/`, `etc/`, `tools/` | The checkout | The code that enforces every limit on the agent |
@@ -174,6 +175,15 @@ that has been overlooked.
   message, not that it is benign. Hermes' approval gate and the sandbox are what stand
   behind it.
 - **One sandbox for all projects.** State one project installs is visible to every other.
+- **Profiles are separated by Hermes, not by the OS** (when `AMPHORA_PROFILES` is set).
+  Each profile has its own memory, sessions, skills and sandbox container, and its keys
+  enter only its own secret scope, which upstream fails closed on. But every profile runs
+  in the one `hermes` process as the one user, and every key file under `/run/secrets` is
+  readable by that user. A Hermes bug in scoping, or a compromised Hermes process, crosses
+  profiles. Their sandboxes share `/projects` and `/mounts`, so files pass between them
+  there. A profile without a bot of its own sends through the default's Signal adapter,
+  only to chats a route maps to it, and still through the relay. Inbound, the Signal
+  adapter's allowlist is checked before routing.
 - **dind is privileged.** A sandbox escape into dind is root in the VM. Narrow shares are
   the mitigation, and they are worth keeping narrow.
 - **Hermes holds everything.** A Hermes compromise reaches every secret and the engine.

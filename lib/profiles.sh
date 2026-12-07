@@ -1,0 +1,499 @@
+# shellcheck shell=bash
+# Hermes profiles served by the one gateway (etc/profiles/README.md): each a personality on its own
+# model, reached through a Signal group of its own. Sourced by bin/amphoractl, never run
+# on its own; after settings.sh and signal.sh, because it extends DATA_SHARED at load time
+# and checks its groups against AMPHORA_SIGNAL_GROUPS.
+#
+# Off unless AMPHORA_PROFILES is set, with the Signal and email shape: unset, nothing here
+# adds a mount, a secret, a config key or a container argument, and the stack is the one
+# it was before profiles existed.
+#
+# What a profile is here (Hermes v0.23.6, read 2026-12-07):
+#   - a home at /opt/data/profiles/<name>, created by upstream's own `hermes profile
+#     create`, so it is a profile Hermes recognises and its bundled skills are seeded;
+#   - a config.yaml rendered from etc/config.yaml, with only the blocks in
+#     PROFILE_OVERRIDES replaced from etc/profiles/<name>/config.yaml. Everything that
+#     makes this stack safe — disabled_toolsets, skills.disabled, docker_forward_env: [],
+#     the mounts — is inherited, and cannot be overridden;
+#   - its keys, read by a `secrets.command` helper from podman secrets mounted as files
+#     at /run/secrets. A profile served by a multiplexing gateway never sees the process
+#     environment (agent/secret_scope.py), and a key in its .env would sit in plain text
+#     in hermes-data and in every snapshot;
+#   - a route sending one Signal group to it, generated into the default profile's config
+#     between the profiles markers. Direct messages and all email stay on the default.
+
+PROFILES="${AMPHORA_PROFILES:-}"     # space-separated name=<signal group id>
+PROFILES_DIR="$STACK_DIR/etc/profiles"
+PROFILE_MARK_BEGIN="# >>> amphoractl:profiles"
+PROFILE_MARK_END="# <<< amphoractl:profiles"
+
+# The only top-level blocks a profile may set. Anything else would let a profile turn off
+# what the base config turns off for a reason.
+PROFILE_OVERRIDES="model fallback_providers auxiliary provider_routing"
+
+# Upstream's reserved names, and `main`, which names the default profile's sessions.
+PROFILE_RESERVED="default main hermes test tmp root sudo"
+
+# Which key each provider authenticates with. A provider not listed is refused rather than
+# guessed: a profile that quietly finds no key fails every turn. `custom` names its key
+# itself, with key_env.
+PROFILE_PROVIDER_KEYS="openrouter:OPENROUTER_API_KEY anthropic:ANTHROPIC_API_KEY"
+
+# Where the key files land in the hermes container. Not in the volume, not in a snapshot.
+PROFILE_SECRET_DIR="/run/secrets"
+
+profiles_enabled() { [ -n "$PROFILES" ]; }
+
+# Upstream's grammar (hermes_constants.PROFILE_ID_RE: ^[a-z0-9][a-z0-9_-]{0,63}$), less
+# the reserved names. Classes rather than ranges: a-z in a bracket can match capitals in
+# some locales.
+profile_name_ok() {
+  case "$1" in
+    ''|[!a-z0-9]*|*[![:lower:][:digit:]_-]*) return 1 ;;
+  esac
+  [ "${#1}" -le 64 ] || return 1
+  case " $PROFILE_RESERVED " in *" $1 "*) return 1 ;; esac
+  return 0
+}
+
+profile_names() {
+  local e
+  for e in $PROFILES; do printf '%s\n' "${e%%=*}"; done
+}
+
+# The bare group id for a profile; group:<id> is accepted in the setting too.
+profile_group() {
+  local e g
+  for e in $PROFILES; do
+    [ "${e%%=*}" = "$1" ] || continue
+    g="${e#*=}"
+    printf '%s' "${g#group:}"
+    return 0
+  done
+  return 1
+}
+
+# A podman secret is named after the variable it carries, lower-cased: openrouter_api_key
+# is the one `secrets set` already stores for the default profile.
+profile_secret_of() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+
+# Each profile's shared state, at the same paths in dind as in Hermes. A satellite's
+# sandbox asks for its own home's skills and caches (terminal_backends/credential_files.py
+# roots them at the turn's HERMES_HOME), and anything dind does not have arrives empty.
+# Only names that pass the grammar get here; profiles_check reports the rest.
+_profile_shared=""
+for _e in $PROFILES; do
+  _n="${_e%%=*}"
+  profile_name_ok "$_n" || continue
+  for _p in $DATA_SHARED; do _profile_shared="$_profile_shared profiles/$_n/$_p"; done
+done
+DATA_SHARED="$DATA_SHARED$_profile_shared"
+unset _profile_shared _e _n _p
+
+# Top-level keys of a YAML file, one per line. A line at column 0 that is neither a key,
+# a comment nor blank prints as "-" (not "?", which an unquoted for would glob), and the
+# caller refuses it.
+yaml_top_keys() {
+  awk '
+    /^[[:space:]]*$/ || /^#/ { next }
+    /^[A-Za-z_][A-Za-z0-9_]*:/ { k = $0; sub(/:.*/, "", k); print k; next }
+    /^[^[:space:]]/ { print "-" }' "$1"
+}
+
+# etc/config.yaml with the profile's blocks replaced: $1 profile, $2 base, $3 dest. A
+# block runs from its top-level key to the next; comments go with the block they sit in.
+profile_merge() {
+  local n="$1" base="$2" dest="$3" over keys line key skip=0
+  over="$PROFILES_DIR/$n/config.yaml"
+  keys=" $(yaml_top_keys "$over" | tr '\n' ' ') "
+  : > "$dest"
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      [A-Za-z_]*:*)
+        key="${line%%:*}"
+        case "$keys" in *" $key "*) skip=1 ;; *) skip=0 ;; esac ;;
+    esac
+    if [ "$skip" -eq 0 ]; then printf '%s\n' "$line" >> "$dest"; fi
+  done < "$base"
+  {
+    printf '\n# ------------------------------------------- profile %s ----\n' "$n"
+    printf '# From etc/profiles/%s/config.yaml; everything above is etc/config.yaml.\n' "$n"
+    cat "$over"
+    printf '\n'
+  } >> "$dest"
+}
+
+# The variables a merged config authenticates with, one per line. 1, saying why, when a
+# provider is one amphoractl cannot supply a key for.
+profile_keys_of() {
+  local f="$1" p k pair found bad=0 out="" nkey=0
+  for p in $(sed -n "s/^[[:space:]]*-\{0,1\}[[:space:]]*provider:[[:space:]]*[\"']\{0,1\}\([A-Za-z0-9_-]*\).*/\1/p" "$f" | sort -u); do
+    [ "$p" = custom ] && continue
+    found=""
+    for pair in $PROFILE_PROVIDER_KEYS; do
+      [ "${pair%%:*}" = "$p" ] && found="${pair#*:}"
+    done
+    if [ -n "$found" ]; then
+      out="$out $found"
+    else
+      c_red "  profiles: provider '$p' — no key known for it (PROFILE_PROVIDER_KEYS in lib/profiles.sh)" >&2
+      bad=1
+    fi
+  done
+  # A custom endpoint names its key. Only *_API_KEY: this is a list of files to mount
+  # into Hermes, and it must not become a way to ask for any secret in the store.
+  for k in $(sed -n "s/^[[:space:]]*key_env:[[:space:]]*[\"']\{0,1\}\([A-Za-z0-9_]*\).*/\1/p" "$f" | sort -u); do
+    case "$k" in
+      [A-Z]*_API_KEY) case "$k" in *[!A-Z0-9_]*) bad=1 ;; *) out="$out $k"; nkey=1 ;; esac ;;
+      *) c_red "  profiles: key_env '$k' — must be an upper-case *_API_KEY name" >&2; bad=1 ;;
+    esac
+  done
+  if grep -Eq "^[[:space:]]*-?[[:space:]]*provider:[[:space:]]*[\"']?custom" "$f" && [ "$nkey" = 0 ]; then
+    c_red "  profiles: a custom provider without key_env — it would have no key" >&2
+    bad=1
+  fi
+  printf '%s\n' $out | sed '/^$/d' | sort -u
+  return $bad
+}
+
+profile_keys() {
+  local n="$1" tmp rc=0
+  tmp="${TMPDIR:-/tmp}/amphoractl-profile-keys.$$.yaml"
+  profile_merge "$n" "$STACK_DIR/etc/config.yaml" "$tmp"
+  profile_keys_of "$tmp" || rc=1
+  rm -f "$tmp"
+  return $rc
+}
+
+# Every podman secret some profile needs, one per line.
+profile_secret_names() {
+  local n k
+  for n in $(profile_names); do
+    for k in $(profile_keys "$n" 2>/dev/null); do profile_secret_of "$k"; printf '\n'; done
+  done | sort -u
+}
+
+# Everything that can be checked without the engine. Prints what is wrong; 1 if anything is.
+profiles_check() {
+  profiles_enabled || return 0
+  local bad=0 e n g f k seen_n=" " seen_g=" "
+  if ! signal_enabled; then
+    c_red "  profiles: AMPHORA_PROFILES needs Signal — each profile is reached through a Signal group"
+    return 1
+  fi
+  if ! grep -qF "$PROFILE_MARK_BEGIN" "$STACK_DIR/etc/config.yaml" \
+     || ! grep -qF "$PROFILE_MARK_END" "$STACK_DIR/etc/config.yaml"; then
+    c_red "  profiles: no '$PROFILE_MARK_BEGIN' block in etc/config.yaml — nowhere to put the routes"
+    bad=1
+  fi
+  for e in $PROFILES; do
+    case "$e" in
+      *=?*) ;;
+      *) c_red "  profiles: '$e' in AMPHORA_PROFILES is not name=<group id>"; bad=1; continue ;;
+    esac
+    n="${e%%=*}"; g="${e#*=}"; g="${g#group:}"
+    if ! profile_name_ok "$n"; then
+      c_red "  profiles: '$n' is not a usable name (a-z, 0-9, _ and -, first a letter or digit; not $PROFILE_RESERVED)"
+      bad=1; continue
+    fi
+    case "$seen_n" in *" $n "*) c_red "  profiles: '$n' is listed twice"; bad=1 ;; esac
+    seen_n="$seen_n$n "
+    # Base64 as signal-cli prints it. Anything else could not be a group, and the id is
+    # written into config.yaml inside double quotes.
+    case "$g" in
+      ''|*[!A-Za-z0-9+/=_-]*) c_red "  profiles: $n — '$g' is not a Signal group id"; bad=1; continue ;;
+    esac
+    case "$seen_g" in *" $g "*) c_red "  profiles: two profiles share one group — a route can name only one"; bad=1 ;; esac
+    seen_g="$seen_g$g "
+    case ",$SIGNAL_GROUPS," in
+      *",$g,"*) ;;
+      *) c_red "  profiles: $n's group is not in AMPHORA_SIGNAL_GROUPS — the adapter would drop its messages before routing"; bad=1 ;;
+    esac
+    f="$PROFILES_DIR/$n/config.yaml"
+    if [ ! -f "$f" ]; then
+      c_red "  profiles: no etc/profiles/$n/config.yaml (etc/profiles/README.md)"
+      bad=1; continue
+    fi
+    for k in $(yaml_top_keys "$f"); do
+      case " $PROFILE_OVERRIDES " in
+        *" $k "*) ;;
+        -) c_red "  profiles: etc/profiles/$n/config.yaml has a column-0 line that is not a key"; bad=1 ;;
+        *) c_red "  profiles: etc/profiles/$n/config.yaml sets '$k' — only $PROFILE_OVERRIDES may differ"; bad=1 ;;
+      esac
+    done
+    if grep -q 'SET-ME' "$f"; then
+      c_red "  profiles: etc/profiles/$n/config.yaml still has a SET-ME placeholder"; bad=1
+    fi
+    # A key in a file that is pushed into the volume is a key in every snapshot.
+    if grep -Eq '^[[:space:]]*-?[[:space:]]*(api_key|key_cmd|token)[[:space:]]*:' "$f"; then
+      c_red "  profiles: etc/profiles/$n/config.yaml holds a credential — keys are podman secrets (amphoractl secrets set profiles)"
+      bad=1
+    fi
+    profile_keys "$n" >/dev/null || bad=1
+  done
+  return $bad
+}
+
+# profiles_check, and every key a profile needs is in podman's store. Run before anything
+# is removed: profile_secret_args runs in a command substitution, where a die would only
+# end the subshell.
+profiles_ready() {
+  profiles_enabled || return 0
+  profiles_check || return 1
+  local s missing=""
+  for s in $(profile_secret_names); do
+    secret_exists "$s" || missing="$missing $s"
+  done
+  if [ -n "$missing" ]; then
+    c_red "  profiles: missing podman secret(s):$missing — amphoractl secrets set profiles"
+    return 1
+  fi
+}
+
+# One read-only file per needed key, readable by Hermes' user alone. Callers ran profiles_ready.
+profile_secret_args() {
+  profiles_enabled || return 0
+  local s
+  for s in $(profile_secret_names); do
+    printf -- '--secret\n%s,type=mount,target=%s,uid=%s,gid=%s,mode=0400\n' \
+      "$s" "$s" "$HERMES_DATA_UID" "$HERMES_DATA_UID"
+  done
+}
+
+# The default profile's half: multiplexing explicit, and one route per profile. Explicit
+# true matters: unset, Hermes decides at boot and writes the answer into this file
+# (hermes_cli/gateway_multiplex_mode.py, persist_resolved_default), which `config push`
+# owns. Top-level keys, which win over the same keys under gateway: (gateway/config_loader.py).
+profiles_block() {
+  profiles_enabled || return 0
+  local n
+  printf '# GENERATED by `amphoractl config push` from AMPHORA_PROFILES — edits are discarded.\n'
+  printf 'multiplex_profiles: true\n'
+  printf 'profile_routes:\n'
+  for n in $(profile_names); do
+    printf '  - name: %s\n    platform: signal\n    chat_id: "group:%s"\n    profile: %s\n' \
+      "$n" "$(profile_group "$n")" "$n"
+  done
+}
+
+# The helper Hermes runs to read a profile's keys (agent/secret_sources/command.py): it
+# prints KEY=VALUE lines, and set -e makes a missing file a failed helper rather than an
+# empty key. YAML single quotes, so nothing in it may contain one.
+profile_secrets_block() {
+  local keys="$1" k pairs=""
+  for k in $keys; do pairs="$pairs $k:$(profile_secret_of "$k")"; done
+  printf '\n# GENERATED: the keys, from podman secrets mounted at %s. Never in this file.\n' "$PROFILE_SECRET_DIR"
+  printf 'secrets:\n  command:\n    enabled: true\n'
+  printf '    command: '\''set -e; for p in%s; do v=$(/bin/cat "%s/${p#*:}"); printf "%%s=%%s\\n" "${p%%%%:*}" "$v"; done'\''\n' \
+    "$pairs" "$PROFILE_SECRET_DIR"
+}
+
+# The config a profile runs on: $1 profile, $2 dest.
+render_profile_config() {
+  local n="$1" dest="$2" base keys rc=0
+  base="${TMPDIR:-/tmp}/amphoractl-profile-base.$$.yaml"
+  render_config "$base" "$n" || { rm -f "$base"; return 1; }
+  profile_merge "$n" "$base" "$dest"
+  rm -f "$base"
+  keys="$(profile_keys_of "$dest" | tr '\n' ' ')" || rc=1
+  [ "$rc" -eq 0 ] || return 1
+  profile_secrets_block "$keys" >> "$dest"
+}
+
+# Creates any configured profile Hermes does not have yet, with upstream's own command so
+# the result is a profile Hermes recognises, its bundled skills seeded. It has to happen
+# before start_dind: dind's subpath mounts need the folders to exist, and `profile create`
+# refuses a folder that exists without one of its identity files and will not remove it.
+#
+# A one-shot container on the data volume rather than an exec, so a stopped Hermes is no
+# obstacle: Hermes' user, the pinned MCS level (what it writes, the gateway can read), no
+# network, and the CLI called directly — the image's entrypoint is s6, which chowns and
+# reseeds /opt/data on the way up. --no-credentials: nothing is copied from the default
+# profile. Upstream still lets a profile read the default's auth.json logins for a
+# provider it has none of; the default has none here, since every key is process env.
+ensure_profiles() {
+  profiles_enabled || return 0
+  local out line
+  # shellcheck disable=SC2016
+  if ! out="$(podman run --rm --network none \
+      --user "$HERMES_DATA_UID:$HERMES_DATA_UID" \
+      --security-opt "label=level:$MCS_HERMES" \
+      --entrypoint sh \
+      -e HERMES_HOME="$DATA_ROOT" \
+      -v "$VOL_DATA:$DATA_ROOT" \
+      "$IMG_HERMES" -c '
+        for n; do
+          d="$HERMES_HOME/profiles/$n"
+          for m in config.yaml .env SOUL.md profile.yaml auth.json state.db; do
+            if [ -e "$d/$m" ] || [ -L "$d/$m" ]; then continue 2; fi
+          done
+          if ! hermes profile create "$n" --no-credentials --no-alias >/tmp/create.log 2>&1; then
+            echo "FAILED $n"; sed "s/^/    /" /tmp/create.log; exit 1
+          fi
+          echo "CREATED $n"
+        done' _ $(profile_names) 2>&1)"; then
+    c_red "  could not create a profile:"
+    printf '%s\n' "$out" | grep -v '^CREATED ' >&2 || true
+    return 1
+  fi
+  printf '%s\n' "$out" | while IFS= read -r line; do
+    case "$line" in CREATED\ *) c_grn "  profile ${line#CREATED } created" ;; esac
+  done
+}
+
+# Each profile's config, and its SOUL.md if the checkout has one. A profile Hermes does
+# not have yet is skipped with a warning: only `up` can create it, because dind needs
+# its folders.
+push_profiles() {
+  profiles_enabled || return 0
+  local n staged soul pushed=""
+  for n in $(profile_names); do
+    if ! podman exec "$C_HERMES" test -d "$DATA_ROOT/profiles/$n" >/dev/null 2>&1; then
+      c_ylw "  profile $n does not exist yet — amphoractl up creates it"
+      continue
+    fi
+    staged="${TMPDIR:-/tmp}/amphoractl-profile-$n.$$.yaml"
+    if ! render_profile_config "$n" "$staged"; then
+      rm -f "$staged"
+      c_red "  profile $n: config not rendered — nothing pushed for it"
+      return 1
+    fi
+    podman cp "$staged" "$C_HERMES:$DATA_ROOT/profiles/$n/config.yaml"
+    rm -f "$staged"
+    podman exec --user root "$C_HERMES" chown "$HERMES_DATA_UID:$HERMES_DATA_UID" "$DATA_ROOT/profiles/$n/config.yaml"
+    soul="$PROFILES_DIR/$n/SOUL.md"
+    if [ -f "$soul" ]; then
+      podman cp "$soul" "$C_HERMES:$DATA_ROOT/profiles/$n/SOUL.md"
+      podman exec --user root "$C_HERMES" chown "$HERMES_DATA_UID:$HERMES_DATA_UID" "$DATA_ROOT/profiles/$n/SOUL.md"
+    fi
+    pushed="$pushed $n"
+  done
+  if [ -n "$pushed" ]; then c_grn "  profile config pushed:$pushed"; fi
+}
+
+# `secrets set profiles`: each key a profile needs, beyond the OpenRouter one `secrets set`
+# already asks for. Enter keeps a key that is already stored.
+profile_secrets_set() {
+  profiles_enabled || die "AMPHORA_PROFILES is not set — nothing needs a key"
+  profiles_check || die "fix AMPHORA_PROFILES and etc/profiles/ first"
+  local s k key asked=0
+  for s in $(profile_secret_names); do
+    [ "$s" = openrouter_api_key ] && continue
+    k="$(printf '%s' "$s" | tr '[:lower:]' '[:upper:]')"
+    if secret_exists "$s"; then
+      read -r -s -p "$k for profiles (Enter keeps the stored one): " key; echo
+      [ -n "$key" ] || { asked=1; continue; }
+    else
+      read -r -s -p "$k for profiles: " key; echo
+      [ -n "$key" ] || die "empty key"
+    fi
+    printf '%s' "$key" | podman secret create --replace "$s" - >/dev/null
+    unset key
+    asked=1
+  done
+  if [ "$asked" = 1 ]; then
+    c_grn "profile keys stored in podman's secret store"
+    info "amphoractl config push to hand them to Hermes"
+  else
+    info "no profile needs a key beyond OpenRouter's"
+  fi
+}
+
+# For `secrets rm` and nuke: every key a profile could have been given, configured now or not.
+profile_secret_candidates() {
+  local pair
+  for pair in $PROFILE_PROVIDER_KEYS; do profile_secret_of "${pair#*:}"; printf '\n'; done
+  profiles_enabled && profile_secret_names
+  printf 'openai_api_key\n'
+}
+
+# Profiles that exist in the volume: a folder with one of upstream's identity files.
+profiles_on_disk() {
+  # shellcheck disable=SC2016
+  podman exec "$C_HERMES" sh -c '
+    for d in "$HERMES_HOME"/profiles/*/; do
+      [ -d "$d" ] || continue
+      d="${d%/}"
+      for m in config.yaml .env SOUL.md profile.yaml auth.json state.db; do
+        if [ -e "$d/$m" ]; then echo "${d##*/}"; break; fi
+      done
+    done' </dev/null 2>/dev/null | tr -d '\r' || true
+}
+
+# doctor's section. 1 if anything fails.
+profiles_doctor() {
+  local bad=0 disk n g live s envkeys
+  echo "profiles"
+  if ! running "$C_HERMES"; then c_ylw "  needs hermes running"; return 0; fi
+  disk="$(profiles_on_disk | tr '\n' ' ')"
+  if ! profiles_enabled; then
+    if [ -z "${disk// /}" ]; then
+      info "none (AMPHORA_PROFILES unset)"
+      return 0
+    fi
+    c_red "  in the volume but not in AMPHORA_PROFILES: $disk"
+    info "  two profiles make Hermes multiplex whatever this file says, with keys and"
+    info "  config amphoractl does not manage. Add them to AMPHORA_PROFILES, or remove"
+    info "  them: amphoractl shell, then hermes profile delete <name>"
+    return 1
+  fi
+  profiles_check || bad=1
+  for n in $disk; do
+    case " $(profile_names | tr '\n' ' ') " in
+      *" $n "*) ;;
+      *) c_red "  $n — in the volume, not in AMPHORA_PROFILES: served, unmanaged"; bad=1 ;;
+    esac
+  done
+  live="$(podman exec "$C_HERMES" cat "$DATA_ROOT/config.yaml" </dev/null 2>/dev/null | tr -d '\r' || true)"
+  if ! printf '%s\n' "$live" | grep -q '^multiplex_profiles:[[:space:]]*true'; then
+    c_red "  the default config does not set multiplex_profiles: true — amphoractl config push"; bad=1
+  fi
+  for n in $(profile_names); do
+    g="$(profile_group "$n")"
+    if ! printf '%s\n' "$live" | grep -qF "chat_id: \"group:$g\""; then
+      c_red "  $n — no route in the default config — amphoractl config push"; bad=1
+    fi
+    case " $disk " in
+      *" $n "*) ;;
+      *) c_red "  $n — not in the volume — amphoractl up creates it"; bad=1; continue ;;
+    esac
+    live="$(podman exec "$C_HERMES" cat "$DATA_ROOT/profiles/$n/config.yaml" </dev/null 2>/dev/null | tr -d '\r' || true)"
+    if [ -z "$live" ]; then
+      c_red "  $n — no config.yaml — amphoractl config push"; bad=1; continue
+    fi
+    s="$(toolsets_missing "$live")"
+    if [ -n "$s" ]; then
+      c_red "  $n — not disabled:$s — the agent can run code in the Hermes container"; bad=1
+    fi
+    if printf '%s\n' "$live" | awk '/^[^[:space:]#]/ { top = $1 } top == "platforms:" && /enabled:/ { f = 1 } END { exit !f }'; then
+      c_red "  $n — its config sets a platform's enabled: a second bot, or one switched off"; bad=1
+    fi
+    if printf '%s\n' "$live" | grep -Eq '^[[:space:]]*-?[[:space:]]*(api_key|key_cmd|token)[[:space:]]*:'; then
+      c_red "  $n — its live config holds a credential, so every snapshot does"; bad=1
+    fi
+    # Key names only; values are never read out.
+    envkeys="$(podman exec "$C_HERMES" sh -c \
+                "grep -oE '^[[:space:]]*(export[[:space:]]+)?($ENV_OWNED|[A-Z_]*_API_KEY|[A-Z_]*_TOKEN)=' '$DATA_ROOT/profiles/$n/.env' 2>/dev/null" \
+                </dev/null 2>/dev/null \
+              | sed -e 's/^[[:space:]]*//' -e 's/^export[[:space:]]*//' -e 's/=$//' \
+              | sort -u | tr '\n' ' ' | sed 's/ $//' || true)"
+    if [ -n "$envkeys" ]; then
+      c_red "  $n — its .env sets: $envkeys"
+      info "  a key there is plain text in the volume and every snapshot; keys are podman"
+      info "  secrets (amphoractl secrets set profiles). Remove the lines, then config push"
+      bad=1
+    fi
+    for s in $(profile_keys "$n" 2>/dev/null); do
+      s="$(profile_secret_of "$s")"
+      if ! secret_exists "$s"; then
+        c_red "  $n — podman secret $s missing — amphoractl secrets set profiles"; bad=1
+      elif ! podman exec "$C_HERMES" test -r "$PROFILE_SECRET_DIR/$s" </dev/null >/dev/null 2>&1; then
+        c_red "  $n — $PROFILE_SECRET_DIR/$s not in the container — amphoractl config push"; bad=1
+      fi
+    done
+  done
+  if [ "$bad" = 0 ]; then
+    c_grn "  $(profile_names | tr '\n' ' ')— routed, keys mounted, toolsets off"
+  fi
+  return $bad
+}

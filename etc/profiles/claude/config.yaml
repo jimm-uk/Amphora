@@ -1,0 +1,12 @@
+# The `claude` profile: Anthropic's API, keyed by ANTHROPIC_API_KEY (amphoractl secrets set
+# profiles). Only model, fallback_providers, auxiliary and provider_routing may be set
+# here; everything else comes from etc/config.yaml. Auxiliary tasks (titles, compression,
+# approval, vision) are inherited and run on GLM 5.3 Flash, which needs the OpenRouter key
+# as well; amphoractl works that out from the providers named.
+model:
+  provider: anthropic
+  default: claude-sonnet-5-5
+
+# No fallbacks: a weaker model taking over mid-task can wreck a coding project, so a
+# failed turn is better than a substituted one.
+fallback_providers: []

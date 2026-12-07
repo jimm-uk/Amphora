@@ -62,6 +62,13 @@ kanban:
   dispatch_in_gateway: false
   dispatch_profiles: []
 
+# Profiles (etc/profiles/README.md): with AMPHORA_PROFILES set, `config push` writes
+# multiplex_profiles: true and one Signal-group route per profile between these markers.
+# Empty otherwise. Each profile's own config is this file with its model blocks replaced
+# from etc/profiles/<name>/config.yaml.
+# >>> amphoractl:profiles
+# <<< amphoractl:profiles
+
 # No shutdown/restart notices on the messaging platforms. Behaviour only:
 # the adapters are enabled by environment, and an `enabled:` key here would override it.
 platforms:

@@ -12,10 +12,13 @@ cmd_secrets() {
       for pair in "${SECRET_MAP[@]}"; do name="${pair%%:*}"; podman secret rm "$name" 2>/dev/null || true; done
       # Outside the map when no mailbox is configured, and it must not outlive the others.
       podman secret rm "$SECRET_EMAIL" 2>/dev/null || true
+      # The same for the profiles' keys, configured now or not.
+      for name in $(profile_secret_candidates); do podman secret rm "$name" 2>/dev/null || true; done
       c_grn "secrets removed" ;;
     set)
       if [ "${2:-}" = "email" ]; then email_secret_set; return 0; fi
-      [ -z "${2:-}" ] || die "usage: amphoractl secrets set [email]"
+      if [ "${2:-}" = "profiles" ]; then profile_secrets_set; return 0; fi
+      [ -z "${2:-}" ] || die "usage: amphoractl secrets set [email|profiles]"
       local key user pass
       read -r -s -p "OpenRouter API key (sk-or-...): " key; echo
       [ -n "$key" ] || die "empty key"
@@ -32,9 +35,10 @@ cmd_secrets() {
 
       openssl rand -hex 32 | tr -d '\n' | podman secret create --replace hermes_dashboard_session - >/dev/null
       if email_enabled; then email_secret_set; fi
+      if profiles_enabled; then profile_secrets_set; fi
       c_grn "secrets stored in podman's secret store (not on this disk, not in git)"
       info "re-run 'amphoractl up' to pick up changes" ;;
-    *) die "usage: amphoractl secrets [set [email]|list|rm]" ;;
+    *) die "usage: amphoractl secrets [set [email|profiles]|list|rm]" ;;
   esac
 }
 
@@ -100,6 +104,8 @@ start_dind() {
   load_mounts
   build_mount_binds
 
+  # Before the subdirectories: `profile create` refuses a folder that already exists.
+  ensure_profiles || return 1
   ensure_data_subdirs || { c_red "  could not create Hermes' shared state folders in $VOL_DATA"; return 1; }
   build_data_mounts
 
@@ -224,6 +230,7 @@ start_hermes() {
   bind_source_check "$OUTBOX_HOST" "the outbox (AMPHORA_OUTBOX)" || return 1
   email_check || die "fix the email settings in etc/amphora.local (see etc/amphora.local.example)"
   signal_check || die "fix the Signal settings in etc/amphora.local (see etc/amphora.local.example)"
+  profiles_ready || die "fix AMPHORA_PROFILES or etc/profiles/ (see etc/profiles/README.md)"
   podman rm -f "$C_HERMES" >/dev/null 2>&1 || true
   # shellcheck disable=SC2046
   podman run -d \
@@ -248,13 +255,17 @@ start_hermes() {
     $(secret_args) \
     $(signal_args) \
     $(email_args) \
+    $(profile_secret_args) \
     "$IMG_HERMES" gateway run >/dev/null
 }
 
 # The sandbox half of every mount. This list has to agree with the binds on the dind
 # container, so it is generated from the same source rather than maintained by hand in
 # two files — the failure mode of a disagreement is an empty directory and no error.
+# $1 is the inbound-document cache to carry at its own path: the default profile's unless
+# a profile's config is being rendered.
 config_volume_block() {
+  local docs="${1:-$DATA_DOCS}"
   build_exposures
   printf '  docker_volumes:\n'
   local i=0
@@ -266,22 +277,32 @@ config_volume_block() {
     fi
     i=$((i + 1))
   done
-  printf '    - "%s:%s:ro"\n' "$DATA_DOCS" "$DATA_DOCS"
+  printf '    - "%s:%s:ro"\n' "$docs" "$docs"
 }
 
-# etc/config.yaml is copied verbatim except between the mount markers. Without them —
-# an older config.yaml, say — the file is pushed unchanged and said so, rather than
-# quietly leaving the agent with a volume list nothing else on this stack agrees with.
+# etc/config.yaml is copied verbatim except between two pairs of markers: the mounts,
+# from etc/mounts, and the profiles, from AMPHORA_PROFILES (lib/profiles.sh). Without the
+# mount markers — an older config.yaml, say — the volume list is left as the file has it,
+# and said so, rather than quietly giving the agent one nothing else here agrees with.
+# $2 names a profile: its documents cache, and no routes, which are the default's alone.
 render_config() {
-  local dest="$1" src="$STACK_DIR/etc/config.yaml" block
+  local dest="$1" prof="${2:-}" src="$STACK_DIR/etc/config.yaml" mblock="" pblock="" docs
+  docs="$DATA_DOCS"
+  [ -z "$prof" ] || docs="$DATA_ROOT/profiles/$prof/cache/documents"
   if ! grep -qF "$MOUNT_MARK_BEGIN" "$src" || ! grep -qF "$MOUNT_MARK_END" "$src"; then
-    c_ylw "  no '$MOUNT_MARK_BEGIN' block in etc/config.yaml — pushing it unchanged"
+    c_ylw "  no '$MOUNT_MARK_BEGIN' block in etc/config.yaml — its docker_volumes go as written"
     info "  the agent will get whatever docker_volumes that file lists, which is not"
     info "  necessarily what 'amphoractl mount ls' shows"
-    cp "$src" "$dest"
-    return 0
+  else
+    mblock="$(config_volume_block "$docs")"
   fi
-  block="$(config_volume_block)"
+  if [ -z "$prof" ]; then
+    pblock="$(profiles_block)"
+    if [ -n "$pblock" ] && ! grep -qF "$PROFILE_MARK_BEGIN" "$src"; then
+      c_red "  no '$PROFILE_MARK_BEGIN' block in etc/config.yaml — the profiles have no routes"
+      return 1
+    fi
+  fi
   # Done in bash rather than awk. macOS ships the one-true-awk, which rejects a newline
   # inside a -v assignment outright ("awk: newline in string"), so a generated block
   # cannot be passed to it that way at all — and gawk accepts it, so a Linux test says
@@ -292,10 +313,14 @@ render_config() {
     case "$line" in
       *"$MOUNT_MARK_BEGIN"*)
         printf '%s\n' "$line" >> "$dest"
-        printf '%s\n' "$block" >> "$dest"
+        if [ -n "$mblock" ]; then printf '%s\n' "$mblock" >> "$dest"; skip=1; fi
+        continue ;;
+      *"$PROFILE_MARK_BEGIN"*)
+        printf '%s\n' "$line" >> "$dest"
+        if [ -n "$pblock" ]; then printf '%s\n' "$pblock" >> "$dest"; fi
         skip=1
         continue ;;
-      *"$MOUNT_MARK_END"*)
+      *"$MOUNT_MARK_END"*|*"$PROFILE_MARK_END"*)
         skip=0 ;;
     esac
     if [ "$skip" -eq 0 ]; then printf '%s\n' "$line" >> "$dest"; fi
@@ -306,7 +331,11 @@ push_config() {
   [ -f "$STACK_DIR/etc/config.yaml" ] || { c_ylw "  etc/config.yaml missing — skipped"; return 0; }
   local i staged
   staged="${TMPDIR:-/tmp}/amphoractl-config.$$.yaml"
-  render_config "$staged"
+  if ! render_config "$staged"; then
+    rm -f "$staged"
+    c_red "  config.yaml not rendered — nothing pushed"
+    return 1
+  fi
   for i in $(seq 1 60); do
     podman exec "$C_HERMES" test -f /opt/data/config.yaml >/dev/null 2>&1 && break
     sleep 1
@@ -315,6 +344,7 @@ push_config() {
   rm -f "$staged"
   podman exec --user root "$C_HERMES" chown 10000:10000 /opt/data/config.yaml
   c_grn "  config.yaml pushed into the data volume"
+  push_profiles
 }
 
 # Before anything is removed: podman run would pull a missing image itself, but only after
@@ -330,6 +360,7 @@ cmd_up() {
   need_podman
   require_secrets
   signal_check || die "fix the Signal settings in etc/amphora.local"
+  profiles_ready || die "fix AMPHORA_PROFILES or etc/profiles/ (see etc/profiles/README.md)"
   ensure_hermes_image
   ensure_infra
   echo "starting inner container engine"
@@ -397,6 +428,7 @@ cmd_down() {
 # created, so `podman restart` would keep stale ones. Callers have run owner_check.
 cmd_config_push() {
   require_secrets
+  profiles_ready || die "fix AMPHORA_PROFILES or etc/profiles/ (see etc/profiles/README.md)"
   ensure_hermes_image
   ensure_infra
   push_config

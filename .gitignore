@@ -18,6 +18,9 @@ etc/feeds.tsv
 # The temporary copy `amphoractl signal groups` writes beside amphora.local; it holds
 # everything that file does.
 etc/amphora.local.tmp.*
+# A profile's personality: personal to one deployment, like the default's SOUL.md, which
+# lives only in the volume. The profiles' config.yaml files are tracked; they hold no keys.
+etc/profiles/*/SOUL.md
 
 # Written by `up` at the runtime folder's root, which is the checkout when
 # AMPHORA_RUNTIME_DIR is unset. It names this checkout's path on this machine.

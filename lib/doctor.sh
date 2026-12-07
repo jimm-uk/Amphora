@@ -7,6 +7,23 @@
 # environment amphoractl gives it. API_SERVER_KEY is upstream's own and harmless alone.
 ENV_OWNED='(EMAIL|SIGNAL|HERMES|DOCKER|TERMINAL_DOCKER)_[A-Z_]+|[A-Z_]*ALLOW_ALL[A-Z_]*|[A-Z_]+_ALLOWED_USERS|TERMINAL_ENV|SEARXNG_URL|OPENROUTER_API_KEY|API_SERVER_HOST|API_SERVER_ENABLED'
 
+# The TOOLSETS_OFF entries a config's agent.disabled_toolsets lacks, each after a space;
+# empty when all are there. $1 is the config's text.
+toolsets_missing() {
+  local off t missing=""
+  off="$(printf '%s\n' "$1" | awk '
+    /^[^[:space:]#]/ { top = $1; inlist = 0 }
+    top == "agent:" && /^[[:space:]]+disabled_toolsets:/ {
+      line = $0; sub(/^[^:]*:/, "", line); gsub(/[][,"\047]/, " ", line); print line; inlist = 1; next }
+    inlist && /^[[:space:]]*-/ { gsub(/["\047]/, ""); print $2; next }
+    inlist && /^[[:space:]]*(#|$)/ { next }
+    { inlist = 0 }' | tr '\n' ' ')"
+  for t in $TOOLSETS_OFF; do
+    case " $off " in *" $t "*) ;; *) missing="$missing $t" ;; esac
+  done
+  printf '%s' "$missing"
+}
+
 cmd_doctor() {
   have_podman
   local ok=0
@@ -302,7 +319,7 @@ cmd_doctor() {
         --format '{{range .Mounts}}{{.Source}}|{{.Destination}}{{"\n"}}{{end}}' 2>/dev/null | tr -d '\r' || true)"
       while IFS='|' read -r src dst; do
         case "$src" in "$DATA_ROOT"/*) ;; *) continue ;; esac
-        case "$src" in "$DATA_ROOT"/sandboxes/*) continue ;; esac
+        case "$src" in "$DATA_ROOT"/sandboxes/*|"$DATA_ROOT"/profiles/*/sandboxes/*) continue ;; esac
         covered=0
         for dp in $DATA_SHARED; do
           case "$src" in "$DATA_ROOT/$dp"|"$DATA_ROOT/$dp"/*) covered=1 ;; esac
@@ -735,18 +752,9 @@ except Exception as x:
   # hooks, plugins and MCP servers in Hermes' own folder run beside its secrets.
   if running "$C_HERMES"; then
     echo "tools outside the sandbox"
-    local live off t missing="" ext=""
+    local live t missing ext=""
     live="$(podman exec "$C_HERMES" cat /opt/data/config.yaml </dev/null 2>/dev/null | tr -d '\r' || true)"
-    off="$(printf '%s\n' "$live" | awk '
-      /^[^[:space:]#]/ { top = $1; inlist = 0 }
-      top == "agent:" && /^[[:space:]]+disabled_toolsets:/ {
-        line = $0; sub(/^[^:]*:/, "", line); gsub(/[][,"\047]/, " ", line); print line; inlist = 1; next }
-      inlist && /^[[:space:]]*-/ { gsub(/["\047]/, ""); print $2; next }
-      inlist && /^[[:space:]]*(#|$)/ { next }
-      { inlist = 0 }' | tr '\n' ' ')"
-    for t in $TOOLSETS_OFF; do
-      case " $off " in *" $t "*) ;; *) missing="$missing $t" ;; esac
-    done
+    missing="$(toolsets_missing "$live")"
     if [ -n "$missing" ]; then
       c_red "  not disabled:$missing — the agent can run code in the Hermes container"
       info "see agent.disabled_toolsets in etc/config.yaml, then amphoractl config push"
@@ -784,6 +792,9 @@ except Exception as x:
   fi
 
   if ! feeds_doctor; then ok=1; fi
+
+  # Profiles in the volume as well as configured ones: two of either and Hermes multiplexes.
+  if ! profiles_doctor; then ok=1; fi
 
   echo "containers"
   clist="$C_DIND $C_HERMES $C_SEARX"

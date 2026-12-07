@@ -141,6 +141,14 @@
 # "*" is refused.
 #AMPHORA_SIGNAL_GROUPS="aBcD...=,eFgH...="
 
+# Profiles: further personalities, each on its own model, served by the same gateway.
+# name=<group id> pairs, space-separated; each group must also be in AMPHORA_SIGNAL_GROUPS.
+# A message in that group goes to the profile; direct messages and email stay on the
+# default. Each name needs etc/profiles/<name>/config.yaml (etc/profiles/README.md), and
+# its keys are podman secrets: amphoractl secrets set profiles. A new profile needs `up`,
+# not just `config push`, because dind has to share its folders. Unset: no profiles.
+#AMPHORA_PROFILES="claude=aBcD...= codex=eFgH...="
+
 # Where cron jobs and proactive messages are delivered. Usually your own number; it must be
 # on AMPHORA_SIGNAL_ALLOWED, or be group:<id> for a listed group.
 #AMPHORA_SIGNAL_HOME="+15550100000"
