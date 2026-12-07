@@ -80,6 +80,7 @@ amphoractl — Amphora: a containerised Hermes Agent on local Podman
   secrets set email the mailbox app password alone
   secrets set profiles  the keys the profiles in AMPHORA_PROFILES need (etc/profiles/README.md)
   secrets list|rm
+  profiles login <name>   sign a profile in to a subscription provider (device code)
   up                start the inner engine and Hermes, push etc/config.yaml
   down              stop and remove both containers (state kept)
   restart
@@ -139,6 +140,7 @@ case "${1:-}" in
   up|restart)     need_podman; owner_check; cmd_up ;;   # up recreates everything
   down)           need_podman; owner_check; cmd_down ;;
   project)        shift; cmd_project "$@" ;;
+  profiles)       shift; need_podman; owner_check; cmd_profiles ${1+"$@"} ;;
   mount|volume)   shift; cmd_mount ${1+"$@"} ;;
   shares)         cmd_shares ;;
   status)         cmd_status ;;

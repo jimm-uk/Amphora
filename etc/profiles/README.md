@@ -27,8 +27,18 @@ A provider amphoractl has no key for is refused: `PROFILE_PROVIDER_KEYS` in
 `lib/profiles.sh` is the list, and `custom` names its own with `key_env`, which must be an
 upper-case `*_API_KEY`.
 
+A subscription provider (`PROFILE_OAUTH_PROVIDERS`: `openai-codex`, which `codex` uses)
+takes no key. Sign the profile in once, after `up` has created it, with
+`amphoractl profiles login <name>`: it prints a URL and a code to enter in a browser.
+Hermes keeps the login in that profile's own `auth.json` and refreshes it there. It is a
+live credential in the volume, so snapshots leave it out, and after a `restore` you sign
+in again. `doctor` fails while a profile is not signed in, and if the default profile
+holds such a login, since every profile can fall back to the default's. A Claude
+subscription is not offered: Anthropic's terms do not allow one in a third-party agent,
+so `claude` uses an API key.
+
 Adding a profile: create its group in Signal with the bot, `amphoractl signal groups` to
 add the group, add `name=<group id>` to `AMPHORA_PROFILES`, write
-`etc/profiles/<name>/config.yaml`, `amphoractl secrets set profiles`, then `amphoractl up`.
-`up` creates the profile, because the inner engine has to share its folders from the
-start. A change to a profile's config afterwards needs only `amphoractl config push`.
+`etc/profiles/<name>/config.yaml`, `amphoractl secrets set profiles`, then `amphoractl up`,
+then `amphoractl profiles login <name>` if it uses a subscription. `up` creates the
+profile, because the inner engine has to share its folders from the start. A change to a profile's config afterwards needs only `amphoractl config push`.

@@ -37,7 +37,8 @@ route to the things that enforce its limits.
 | Hermes state: sessions, memories, skills | `hermes-data` volume; snapshots in `<runtime>/backups/` | A complete record of everything the agent was told |
 | Signal identity keys | `amphora-signal-data` volume | Whoever holds them can read and send as the bot. The only state that cannot be rebuilt |
 | Credentials: OpenRouter key, dashboard login, mailbox app password | podman secret store, injected as env into `hermes` (and `amphora-mail`) | Spend, dashboard access, the mailbox |
-| Profile keys: Anthropic, OpenAI, and OpenRouter again (only when `AMPHORA_PROFILES` is set) | podman secret store, mounted as 0400 files under `/run/secrets` in `hermes` | Spend on each provider |
+| Profile keys: Anthropic, a custom provider's `*_API_KEY`, and OpenRouter again (only when `AMPHORA_PROFILES` is set) | podman secret store, mounted as 0400 files under `/run/secrets` in `hermes` | Spend on each provider |
+| Subscription sign-ins: the `codex` profile's ChatGPT login (only when a profile uses a sign-in provider) | that profile's `auth.json` in `hermes-data`, refreshed there by Hermes; left out of snapshots | The ChatGPT account's plan usage, until the login is revoked |
 | The Mac's files | The Mac's disk | Only what the machine shares is reachable from the VM |
 | The person's other accounts: personal Signal, personal mailbox | Elsewhere | Must not be involved at all |
 | Control code and its configuration: `bin/`, `lib/`, `etc/`, `tools/` | The checkout | The code that enforces every limit on the agent |

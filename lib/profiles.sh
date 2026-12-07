@@ -39,6 +39,13 @@ PROFILE_RESERVED="default main hermes test tmp root sudo"
 # itself, with key_env.
 PROFILE_PROVIDER_KEYS="openrouter:OPENROUTER_API_KEY anthropic:ANTHROPIC_API_KEY"
 
+# Providers that sign in rather than take a key: no podman secret, and a login kept in the
+# profile's own auth.json, which Hermes refreshes there (hermes_cli/auth_codex.py). That
+# is a live credential in the volume, so it is left out of snapshots (BACKUP_EXCLUDE) and
+# a restore means signing in again: `amphoractl profiles login <name>`. Never anthropic:
+# Anthropic's terms forbid a Claude subscription in a third-party agent (2026-12-07).
+PROFILE_OAUTH_PROVIDERS="openai-codex"
+
 # Where the key files land in the hermes container. Not in the volume, not in a snapshot.
 PROFILE_SECRET_DIR="/run/secrets"
 
@@ -129,6 +136,7 @@ profile_keys_of() {
   local f="$1" p k pair found bad=0 out="" nkey=0
   for p in $(sed -n "s/^[[:space:]]*-\{0,1\}[[:space:]]*provider:[[:space:]]*[\"']\{0,1\}\([A-Za-z0-9_-]*\).*/\1/p" "$f" | sort -u); do
     [ "$p" = custom ] && continue
+    case " $PROFILE_OAUTH_PROVIDERS " in *" $p "*) continue ;; esac
     found=""
     for pair in $PROFILE_PROVIDER_KEYS; do
       [ "${pair%%:*}" = "$p" ] && found="${pair#*:}"
@@ -163,6 +171,45 @@ profile_keys() {
   profile_keys_of "$tmp" || rc=1
   rm -f "$tmp"
   return $rc
+}
+
+# The sign-in providers a profile's merged config names, one per line.
+profile_oauth_of() {
+  local n="$1" tmp p
+  tmp="${TMPDIR:-/tmp}/amphoractl-profile-oauth.$$.yaml"
+  profile_merge "$n" "$STACK_DIR/etc/config.yaml" "$tmp"
+  for p in $(sed -n "s/^[[:space:]]*-\{0,1\}[[:space:]]*provider:[[:space:]]*[\"']\{0,1\}\([A-Za-z0-9_-]*\).*/\1/p" "$tmp" | sort -u); do
+    case " $PROFILE_OAUTH_PROVIDERS " in *" $p "*) printf '%s\n' "$p" ;; esac
+  done
+  rm -f "$tmp"
+}
+
+# `amphoractl profiles login <name>`: the profile's own sign-in, by device code (a URL
+# and a code to enter in a browser anywhere), run as Hermes' user so the gateway can read
+# and refresh what it writes. -p is what makes it the profile's grant: a bare `hermes
+# auth` signs in the default profile, whose logins every profile can fall back to.
+cmd_profiles() {
+  local sub="${1:-}" n="${2:-}" p
+  case "$sub" in
+    login) ;;
+    *) die "usage: amphoractl profiles login <name>" ;;
+  esac
+  profiles_enabled || die "AMPHORA_PROFILES is not set"
+  [ -n "$n" ] || die "usage: amphoractl profiles login <name>"
+  case " $(profile_names | tr '\n' ' ') " in
+    *" $n "*) ;;
+    *) die "'$n' is not in AMPHORA_PROFILES" ;;
+  esac
+  p="$(profile_oauth_of "$n" | head -1)"
+  [ -n "$p" ] || die "$n signs in with a key, not a login — amphoractl secrets set profiles"
+  running "$C_HERMES" || die "hermes is not running — amphoractl up"
+  podman exec "$C_HERMES" test -d "$DATA_ROOT/profiles/$n" </dev/null >/dev/null 2>&1 \
+    || die "profile $n does not exist yet — amphoractl up creates it"
+  info "signing $n in to $p: open the URL it prints, on any device, and enter the code"
+  podman exec -it --user "$HERMES_DATA_UID:$HERMES_DATA_UID" "$C_HERMES" \
+    hermes -p "$n" auth add "$p" \
+    || die "sign-in did not complete"
+  c_grn "$n signed in — the gateway picks it up on its next turn"
 }
 
 # Every podman secret some profile needs, one per line.
@@ -483,6 +530,12 @@ profiles_doctor() {
       info "  secrets (amphoractl secrets set profiles). Remove the lines, then config push"
       bad=1
     fi
+    # A sign-in provider: the profile's own auth.json must exist. Its contents are never read.
+    for s in $(profile_oauth_of "$n"); do
+      if ! podman exec "$C_HERMES" test -s "$DATA_ROOT/profiles/$n/auth.json" </dev/null >/dev/null 2>&1; then
+        c_red "  $n — not signed in to $s — amphoractl profiles login $n"; bad=1
+      fi
+    done
     for s in $(profile_keys "$n" 2>/dev/null); do
       s="$(profile_secret_of "$s")"
       if ! secret_exists "$s"; then
@@ -492,8 +545,18 @@ profiles_doctor() {
       fi
     done
   done
+  # A sign-in in the default profile is one every profile without its own falls back to,
+  # and refreshes there. Key names only.
+  for s in $PROFILE_OAUTH_PROVIDERS; do
+    if podman exec "$C_HERMES" grep -q "\"$s\"" "$DATA_ROOT/auth.json" </dev/null >/dev/null 2>&1; then
+      c_red "  the default profile holds a $s login, which every profile can use"
+      info "  sign in per profile (amphoractl profiles login <name>); remove the default's"
+      info "  with: amphoractl shell, then hermes auth remove $s"
+      bad=1
+    fi
+  done
   if [ "$bad" = 0 ]; then
-    c_grn "  $(profile_names | tr '\n' ' ')— routed, keys mounted, toolsets off"
+    c_grn "  $(profile_names | tr '\n' ' ')— routed, keys and sign-ins in place, toolsets off"
   fi
   return $bad
 }
