@@ -119,8 +119,10 @@ amphoractl — Amphora: a containerised Hermes Agent on local Podman
     ls              list snapshots
     schedule on|off|status   nightly LaunchAgent at 03:30
   restore [stamp]   restore a snapshot (default: the newest)
-  promote [branch]  in the live install: snapshot, fast-forward main to dev, push,
-                    and say what to restart
+  promote [--apply] [branch]
+                    in the live install: fetch dev from origin, snapshot, fast-forward
+                    main to it, push, and say what to restart. --apply also restarts
+                    what the change needs, copies CLAUDE.md and runs doctor
   rollback [--data] main back to where the last promote started; with --data, also
                     restore the snapshot it took and run up
   nuke              remove everything including secrets
@@ -162,7 +164,8 @@ case "${1:-}" in
                   cmd_backup ${1+"$@"} ;;
   restore)        shift; need_podman; owner_check; cmd_restore "${1:-}" ;;
   nuke)           need_podman; owner_check; cmd_nuke ;;
-  promote)        shift; cmd_promote "${1:-dev}" ;;
+  promote)        shift; cmd_promote ${1+"$@"} ;;
+  deploy-apply)   shift; need_podman; owner_check; cmd_deploy_apply "$@" ;;   # exec'd by promote --apply
   rollback)       shift; cmd_rollback ${1+"$@"} ;;
   ""|-h|--help|help) usage ;;
   *)              die "unknown command: $1" ;;

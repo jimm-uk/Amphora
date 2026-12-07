@@ -22,6 +22,10 @@
 # must not be, and must not be inside any git repository.
 #AMPHORA_RUNTIME_DIR="$HOME/amphora-runtime"
 
+# The checkout where changes are made, in the live install only. `promote --apply` copies
+# its CLAUDE.md here, since that file is gitignored and promote does not carry it.
+#AMPHORA_DEV_DIR="$HOME/Projects/Amphora"
+
 # The podman machine Amphora runs in, and the connection amphoractl uses to reach it.
 # The machine is Amphora's alone: podman on macOS runs one VM at a time, so general
 # container work belongs on another engine (see README, Prerequisites). A rootful

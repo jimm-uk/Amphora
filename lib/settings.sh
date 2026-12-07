@@ -9,6 +9,10 @@
 # the machine — the folder itself stays above the mount.
 RUNTIME_DIR="${AMPHORA_RUNTIME_DIR:-$STACK_DIR}"
 
+# The dev checkout, for `promote --apply` to copy its CLAUDE.md here (gitignored, so
+# promote does not carry it). Unset: nothing is copied. Only ever read from.
+DEV_DIR="${AMPHORA_DEV_DIR:-}"
+
 # ---------------------------------------------------------------- settings --
 # The agent sees two roots, at the same paths in dind as in its sandbox:
 #   /projects        its own work, one folder per project
