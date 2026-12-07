@@ -4,7 +4,7 @@
 # profiles` as CLAUDE_CODE_OAUTH_TOKEN; without it the profile is off and its group goes
 # to the default. `up` installs the pinned plugin and Claude Code (lib/profiles.sh).
 # The plugin's own settings (extra usage, logins, concurrency) are in etc/config.yaml,
-# because a served profile's are ignored.
+# which every profile inherits and none may override.
 #
 # Only model, fallback_providers, auxiliary and provider_routing may be set here;
 # everything else comes from etc/config.yaml. Vision, titles and approval run on GLM 5.3

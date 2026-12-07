@@ -43,7 +43,7 @@ BACKUP_KEEP="${AMPHORA_BACKUP_KEEP:-14}"
 # restore means `amphoractl profiles login <name>` again. Claude Code for DirectSDK is a
 # ~200 MB binary `up` reinstalls (./amphora/claude-code), and its own .claude files are
 # its settings and caches, never a conversation (it runs with --no-session-persistence).
-BACKUP_EXCLUDE="${AMPHORA_BACKUP_EXCLUDE:-./home/.cache ./home/.npm ./.cache ./lazy-packages ./.local/share ./.cua-driver/packages ./bin ./skills/.hub/index-cache ./cache/web ./cache/uv ./installs ./profiles/*/home/.cache ./profiles/*/home/.npm ./profiles/*/.cache ./profiles/*/skills/.hub/index-cache ./profiles/*/cache/web ./profiles/*/auth.json ./profiles/*/auth.lock ./amphora/claude-code ./home/.claude ./home/.claude.json ./profiles/*/home/.claude ./profiles/*/home/.claude.json}"
+BACKUP_EXCLUDE="${AMPHORA_BACKUP_EXCLUDE:-./home/.cache ./home/.npm ./.cache ./lazy-packages ./.local/share ./.cua-driver/packages ./bin ./skills/.hub/index-cache ./cache/web ./cache/uv ./installs ./profiles/*/home/.cache ./profiles/*/home/.npm ./profiles/*/.cache ./profiles/*/skills/.hub/index-cache ./profiles/*/cache/web ./profiles/*/auth.json ./profiles/*/auth.lock ./amphora/claude-code ./.claude ./.claude.json ./home/.claude ./home/.claude.json ./profiles/*/home/.claude ./profiles/*/home/.claude.json}"
 
 # Excludes are a property of ONE volume, never of backups in general. Both volumes have a
 # ./.local/share: in hermes-data it is uv and tirith toolchains, and in amphora-signal-data

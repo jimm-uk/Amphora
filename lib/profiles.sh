@@ -58,15 +58,20 @@ PROFILE_SECRET_DIR="/run/secrets"
 # the profile's secret scope, so it is one more podman secret behind the secrets.command
 # helper: nothing refreshes in the volume and nothing lands in a snapshot.
 #
-# Both halves are pinned and installed by `up` into the data volume, not the image:
-#   - the plugin, from hermes-official-plugins at one commit, each file checked against
-#     the hash below before it goes in, into the profile's own plugins/ (flat user
-#     plugin, hermes_cli/config.py _platform_manifest_paths). No Python dependencies;
-#   - Claude Code from npm at one version (Sonnet 5.5 needs 2.1.284+), under
-#     $DATA_ROOT/amphora, which no sandbox mounts. Snapshots leave it out; `up` puts it
-#     back. Hermes finds it by CLAUDE_SUBSCRIPTION_DIRECTSDK_COMMAND, read from the process
+# Both halves are pinned by hash, fetched on the Mac, checked there, and copied into the
+# data volume by a container with no network. Nothing is installed by a package manager
+# and nothing runs an install script:
+#   - the plugin, from hermes-official-plugins at one commit, into the profile's own
+#     plugins/<dir>/, where v0.23.6 imports a kind: model-provider plugin for that home
+#     alone (providers/__init__.py _scan_home_layer). No Python dependencies;
+#   - Claude Code's native binary, from the npm registry's per-platform tarball for the
+#     VM's CPU (the same file npm would pick), into $DATA_ROOT/amphora, which no sandbox
+#     mounts. Sonnet 5.5 needs 2.1.284+. Snapshots leave it out; `up` puts it back.
+#     Hermes finds it by CLAUDE_SUBSCRIPTION_DIRECTSDK_COMMAND, read from the process
 #     environment (hermes_cli/auth_external_process.py).
-# An upgrade of either is a commit here, like HERMES_PIN.
+# `up` and doctor check every installed file against these hashes, and any other file in
+# the plugin folder counts as tampering: a stray module or .pyc could load in place of a
+# checked one. An upgrade of either is a commit here, like HERMES_PIN.
 DIRECTSDK_PROVIDER="claude-subscription-directsdk-experimental"
 DIRECTSDK_DIR="claude-subscription-directsdk"
 DIRECTSDK_COMMIT="6620f7ca295d86cc622e9dc4d5817fd5a695297f"   # plugin 0.5.0, 2026-11-29
@@ -86,6 +91,15 @@ model_catalog.py:cff1d1ccdad952ca22b5c7f5ead941fa38c68ef5dfbbb1089c08ebb0f52ffca
 process_tree.py:a81a27b7d70cdb6de667ba3670fb648559db565dc8eb8f90a3b4b2edeac5b2d9
 "
 CLAUDE_CODE_PIN="2.1.332"                                       # npm stable, 2026-12-07
+# Per VM CPU: the registry tarball's sha256, then the binary's inside it. The tarballs
+# matched the registry's own sha512 integrity when recorded.
+claude_code_hashes() {
+  case "$1" in
+    arm64) echo "171a15f1192f411094f606a6602d11617e20d69984733ded2a79e85d9f5cc236 50c305fcb8912851ce774429131d94ed6f84edbe3d8d0ed7a59dade5d893acc0" ;;
+    x64)   echo "1c89f2f1e0bee93742cff8de9181fc07c702ce0651f1492bb3b97487d3a84af1 a2df1f41bb00250992926420d0063f89b127cb81abdd284dbefb80c50ff1d026" ;;
+    *)     return 1 ;;
+  esac
+}
 CLAUDE_CODE_PREFIX="$DATA_ROOT/amphora/claude-code"
 CLAUDE_CODE_BIN="$CLAUDE_CODE_PREFIX/bin/claude"
 
@@ -443,86 +457,150 @@ sha256_of() {
   else shasum -a 256 "$1" | awk '{print $1}'; fi
 }
 
+# The VM's CPU in the registry's naming, or nothing.
+directsdk_arch() {
+  case "$(podman info --format '{{.Host.Arch}}' 2>/dev/null)" in
+    arm64|aarch64) echo arm64 ;;
+    amd64|x86_64)  echo x64 ;;
+    *) return 1 ;;
+  esac
+}
+
+# A shell script, run inside a container that has the data volume at $DATA_ROOT, that
+# prints BIN when Claude Code is not the pinned binary and "PLUGIN <name>" for each
+# profile whose plugin folder is not exactly the pinned files. Arguments: the binary's
+# hash, then the profile names. Shared by `up` (to fetch only what is needed) and doctor.
+# shellcheck disable=SC2016
+DIRECTSDK_STATE_SH='
+bh="$1"; shift
+[ "$(sha256sum "'"$CLAUDE_CODE_BIN"'" 2>/dev/null | cut -d" " -f1)" = "$bh" ] || echo BIN
+names=""; for fh in '"$(printf '%s' "$DIRECTSDK_FILES" | tr '\n' ' ')"'; do names="$names ${fh%%:*}"; done
+for n; do
+  p="'"$DATA_ROOT"'/profiles/$n/plugins/'"$DIRECTSDK_DIR"'"; ok=1
+  [ -d "$p" ] && [ ! -L "$p" ] || ok=0
+  for fh in '"$(printf '%s' "$DIRECTSDK_FILES" | tr '\n' ' ')"'; do
+    f="${fh%%:*}"; h="${fh#*:}"
+    if [ ! -f "$p/$f" ] || [ -L "$p/$f" ] || [ "$(sha256sum "$p/$f" | cut -d" " -f1)" != "$h" ]; then ok=0; fi
+  done
+  for e in "$p"/* "$p"/.[!.]* "$p"/..?*; do
+    [ -e "$e" ] || [ -L "$e" ] || continue
+    case " $names " in *" ${e##*/} "*) ;; *) ok=0 ;; esac
+  done
+  [ "$ok" = 1 ] || echo "PLUGIN $n"
+done'
+
+# What ensure_directsdk would fetch, one line each (BIN, PLUGIN <name>); empty when all is
+# current. $1 the VM's CPU, then the profiles. Run on the volume with no network.
+directsdk_state() {
+  local arch="$1" bh; shift
+  bh="$(claude_code_hashes "$arch" | cut -d' ' -f2)"
+  podman run --rm --network none \
+    --user "$HERMES_DATA_UID:$HERMES_DATA_UID" \
+    --security-opt "label=level:$MCS_HERMES" \
+    --entrypoint sh \
+    -v "$VOL_DATA:$DATA_ROOT" \
+    "$IMG_HERMES" -c "$DIRECTSDK_STATE_SH" _ "$bh" "$@"
+}
+
 # Puts the pinned plugin into each DirectSDK profile and the pinned Claude Code into the
-# volume, when either is missing or another version. Run by `up` after ensure_profiles.
-# A failure here is reported and does not stop `up`: the rest of the stack does not need
-# Claude, and the Claude profile then answers with the plugin's own install hint.
+# volume, fetching only what is missing or does not match its hash. Run by `up` after
+# ensure_profiles. A failure is reported and does not stop `up`: the rest of the stack
+# does not need Claude, and the Claude profile then answers with the plugin's own
+# install hint.
 ensure_directsdk() {
-  local profs n stage f want got rc=0 out
+  local profs arch need fix="" n stage f want got rc=0 out pkg bin
   profs="$(directsdk_profiles | tr '\n' ' ')"
   [ -n "${profs// /}" ] || return 0
-
-  # The plugin: fetched here, on the Mac, and checked file by file before anything is
-  # written into the volume. A file that does not match its hash stops the install.
+  if ! arch="$(directsdk_arch)"; then
+    c_red "  DirectSDK: the VM's CPU is neither arm64 nor x86_64 — no Claude Code for it"
+    c_ylw "  DirectSDK is not ready; the rest of the stack goes ahead — amphoractl doctor"
+    return 0
+  fi
+  # shellcheck disable=SC2086
+  if ! need="$(directsdk_state "$arch" $profs 2>&1)"; then
+    c_red "  DirectSDK: could not read what is installed: $need"
+    c_ylw "  DirectSDK is not ready; the rest of the stack goes ahead — amphoractl doctor"
+    return 0
+  fi
+  [ -n "$need" ] || return 0
   stage="$(mktemp -d "${TMPDIR:-/tmp}/amphoractl-dsdk.XXXXXX")"
-  mkdir "$stage/$DIRECTSDK_DIR"
-  for f in $DIRECTSDK_FILES; do
-    want="${f#*:}"; f="${f%%:*}"
-    if ! curl -fsSL --proto '=https' "$DIRECTSDK_URL/$f" -o "$stage/$DIRECTSDK_DIR/$f"; then
-      c_red "  DirectSDK: could not fetch $f"; rc=1; break
+
+  # The plugin, for the profiles whose folder is not exactly the pinned files.
+  fix="$(printf '%s\n' "$need" | sed -n 's/^PLUGIN //p' | tr '\n' ' ')"
+  if [ -n "${fix// /}" ]; then
+    mkdir "$stage/$DIRECTSDK_DIR"
+    for f in $DIRECTSDK_FILES; do
+      want="${f#*:}"; f="${f%%:*}"
+      if ! curl -fsSL --proto '=https' "$DIRECTSDK_URL/$f" -o "$stage/$DIRECTSDK_DIR/$f"; then
+        c_red "  DirectSDK: could not fetch $f"; rc=1; break
+      fi
+      got="$(sha256_of "$stage/$DIRECTSDK_DIR/$f")"
+      if [ "$got" != "$want" ]; then
+        c_red "  DirectSDK: $f does not match its pinned hash — not installed"; rc=1; break
+      fi
+    done
+    if [ "$rc" = 0 ]; then
+      chmod 0644 "$stage/$DIRECTSDK_DIR"/*
+      chmod 0755 "$stage/$DIRECTSDK_DIR"
+      # Into a new folder, then renamed over the old one, so a half-written plugin never
+      # loads. COPYFILE_DISABLE: macOS tar would otherwise add a ._ file per file.
+      # shellcheck disable=SC2016,SC2086
+      if ! out="$(COPYFILE_DISABLE=1 tar -C "$stage" -cf - "$DIRECTSDK_DIR" | podman run --rm -i --network none \
+          --user "$HERMES_DATA_UID:$HERMES_DATA_UID" \
+          --security-opt "label=level:$MCS_HERMES" \
+          --entrypoint sh \
+          -v "$VOL_DATA:$DATA_ROOT" \
+          "$IMG_HERMES" -c '
+            d="$1"; root="$2"; shift 2; t="$(mktemp -d)" || exit 1; tar -C "$t" -xf - || exit 1
+            for n; do
+              p="$root/profiles/$n/plugins"
+              mkdir -p "$p" || exit 1
+              rm -rf "$p/.$d.new"; cp -R "$t/$d" "$p/.$d.new" || exit 1
+              rm -rf "$p/$d"; mv "$p/.$d.new" "$p/$d" || exit 1
+            done' _ "$DIRECTSDK_DIR" "$DATA_ROOT" $fix 2>&1)"; then
+        c_red "  DirectSDK: could not install the plugin:"; printf '%s\n' "$out" | sed 's/^/    /' >&2
+        rc=1
+      else
+        c_grn "  DirectSDK plugin ${DIRECTSDK_COMMIT%"${DIRECTSDK_COMMIT#???????}"} installed in:$(printf ' %s' $fix)"
+      fi
     fi
-    got="$(sha256_of "$stage/$DIRECTSDK_DIR/$f")"
-    if [ "$got" != "$want" ]; then
-      c_red "  DirectSDK: $f does not match its pinned hash — not installed"; rc=1; break
-    fi
-  done
-  if [ "$rc" = 0 ]; then
-    printf '%s\n' "$DIRECTSDK_COMMIT" > "$stage/$DIRECTSDK_DIR/.amphora-commit"
-    chmod 0644 "$stage/$DIRECTSDK_DIR"/* "$stage/$DIRECTSDK_DIR/.amphora-commit"
-    chmod 0755 "$stage/$DIRECTSDK_DIR"
-    # Into a new folder, then renamed over the old one, so a half-written plugin never loads.
-    # COPYFILE_DISABLE: macOS tar would otherwise add a ._ file of metadata per file.
+  fi
+
+  # Claude Code: the registry's tarball for this CPU (~180 MB), checked, then only the
+  # binary inside it, checked again here and once more after the copy.
+  case "$need" in *BIN*)
+    pkg="$(claude_code_hashes "$arch" | cut -d' ' -f1)"
+    bin="$(claude_code_hashes "$arch" | cut -d' ' -f2)"
+    echo "  fetching Claude Code $CLAUDE_CODE_PIN for linux-$arch"
+    if ! curl -fsSL --proto '=https' -o "$stage/cc.tgz" \
+        "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-$arch/-/claude-code-linux-$arch-$CLAUDE_CODE_PIN.tgz"; then
+      c_red "  DirectSDK: could not fetch Claude Code"; rc=1
+    elif [ "$(sha256_of "$stage/cc.tgz")" != "$pkg" ]; then
+      c_red "  DirectSDK: Claude Code's package does not match its pinned hash — not installed"; rc=1
+    elif ! tar -xzf "$stage/cc.tgz" -C "$stage" package/claude \
+        || [ "$(sha256_of "$stage/package/claude")" != "$bin" ]; then
+      c_red "  DirectSDK: Claude Code's binary does not match its pinned hash — not installed"; rc=1
     # shellcheck disable=SC2016
-    if ! out="$(COPYFILE_DISABLE=1 tar -C "$stage" -cf - "$DIRECTSDK_DIR" | podman run --rm -i --network none \
+    elif ! out="$(podman run --rm -i --network none \
         --user "$HERMES_DATA_UID:$HERMES_DATA_UID" \
         --security-opt "label=level:$MCS_HERMES" \
         --entrypoint sh \
         -v "$VOL_DATA:$DATA_ROOT" \
         "$IMG_HERMES" -c '
-          d="$1"; shift; t=/tmp/plugin; mkdir -p "$t"; tar -C "$t" -xf - || exit 1
-          for n; do
-            p="'"$DATA_ROOT"'/profiles/$n/plugins"
-            mkdir -p "$p" || exit 1
-            rm -rf "$p/.$d.new"; cp -R "$t/$d" "$p/.$d.new" || exit 1
-            rm -rf "$p/$d"; mv "$p/.$d.new" "$p/$d" || exit 1
-            echo "PLUGIN $n"
-          done' _ "$DIRECTSDK_DIR" $profs 2>&1)"; then
-      c_red "  DirectSDK: could not install the plugin:"; printf '%s\n' "$out" | sed 's/^/    /' >&2
+          pre="$1"; h="$2"
+          rm -rf "$pre.new"; mkdir -p "$pre.new/bin" || exit 1
+          cat > "$pre.new/bin/claude" || exit 1
+          [ "$(sha256sum "$pre.new/bin/claude" | cut -d" " -f1)" = "$h" ] || { echo "changed in the copy"; exit 1; }
+          chmod 0755 "$pre.new/bin/claude"
+          rm -rf "$pre"; mv "$pre.new" "$pre"' _ "$CLAUDE_CODE_PREFIX" "$bin" < "$stage/package/claude" 2>&1)"; then
+      c_red "  DirectSDK: could not install Claude Code:"; printf '%s\n' "$out" | sed 's/^/    /' >&2
       rc=1
-    fi
-  fi
+    else
+      c_grn "  Claude Code $CLAUDE_CODE_PIN installed (linux-$arch)"
+    fi ;;
+  esac
   rm -rf "$stage"
-
-  # Claude Code: the one step that needs the network inside a container (npm). A marker
-  # records the version, so `up` reinstalls only when the pin moves or after a restore.
-  # shellcheck disable=SC2016
-  if ! out="$(podman run --rm \
-      --user "$HERMES_DATA_UID:$HERMES_DATA_UID" \
-      --security-opt "label=level:$MCS_HERMES" \
-      --entrypoint sh \
-      -e HOME=/tmp \
-      -v "$VOL_DATA:$DATA_ROOT" \
-      "$IMG_HERMES" -c '
-        pre="$1"; ver="$2"
-        if [ "$(cat "$pre/.amphora-version" 2>/dev/null)" = "$ver" ] && [ -x "$pre/bin/claude" ]; then
-          echo "CURRENT"; exit 0
-        fi
-        rm -rf "$pre.new"
-        npm install -g --prefix "$pre.new" --cache /tmp/npm --no-fund --no-audit \
-          "@anthropic-ai/claude-code@$ver" >/tmp/npm.log 2>&1 || { tail -20 /tmp/npm.log; exit 1; }
-        "$pre.new/bin/claude" --version >/dev/null 2>&1 || { echo "installed, but it does not run"; exit 1; }
-        printf "%s\n" "$ver" > "$pre.new/.amphora-version"
-        rm -rf "$pre"; mv "$pre.new" "$pre" && echo "INSTALLED"' _ "$CLAUDE_CODE_PREFIX" "$CLAUDE_CODE_PIN" 2>&1)"; then
-    c_red "  DirectSDK: could not install Claude Code $CLAUDE_CODE_PIN:"
-    printf '%s\n' "$out" | sed 's/^/    /' >&2
-    rc=1
-  fi
-  case "$out" in *INSTALLED*) c_grn "  Claude Code $CLAUDE_CODE_PIN installed" ;; esac
-  if [ "$rc" = 0 ]; then
-    c_grn "  DirectSDK plugin ${DIRECTSDK_COMMIT%"${DIRECTSDK_COMMIT#???????}"} in:$( printf ' %s' $profs)"
-  else
-    c_ylw "  DirectSDK is not ready; the rest of the stack goes ahead — amphoractl doctor"
-  fi
+  [ "$rc" = 0 ] || c_ylw "  DirectSDK is not ready; the rest of the stack goes ahead — amphoractl doctor"
   return 0
 }
 
@@ -668,10 +746,20 @@ profiles_on_disk() {
 
 # doctor's section. 1 if anything fails.
 profiles_doctor() {
-  local bad=0 disk n g live plive s envkeys dsdk
+  local bad=0 disk n g live plive s envkeys dsdk dsdk_arch
   echo "profiles"
   if ! running "$C_HERMES"; then c_ylw "  needs hermes running"; return 0; fi
   dsdk="$(directsdk_profiles | tr '\n' ' ')"
+  dsdk_arch=""
+  if [ -n "${dsdk// /}" ]; then
+    dsdk_arch="$(directsdk_arch || true)"
+    # The plugin falls back to an unscrubbed environment for Claude Code, with a warning,
+    # when Hermes' child-env policy cannot be imported. That would hand it every key
+    # Hermes holds, so it is a failure here.
+    if podman logs "$C_HERMES" 2>&1 | grep -q "child-env policy is unavailable"; then
+      c_red "  DirectSDK: Hermes' child-env scrub did not load — Claude Code inherits every secret"; bad=1
+    fi
+  fi
   disk="$(profiles_on_disk | tr '\n' ' ')"
   if ! profiles_enabled; then
     if [ -z "${disk// /}" ]; then
@@ -741,19 +829,19 @@ profiles_doctor() {
         c_red "  $n — not signed in to $s — amphoractl profiles login $n"; bad=1
       fi
     done
-    # DirectSDK: the pinned plugin in this profile, the pinned Claude Code, and Hermes told
-    # where it is. Each is fixed by `up`, which installs both.
+    # DirectSDK: the pinned plugin in this profile and the pinned Claude Code, checked file
+    # by file against their hashes, and Hermes told where Claude Code is. `up` fixes each.
     case " $dsdk " in
       *" $n "*)
-        s="$(podman exec "$C_HERMES" cat "$DATA_ROOT/profiles/$n/plugins/$DIRECTSDK_DIR/.amphora-commit" </dev/null 2>/dev/null | tr -d '\r' || true)"
-        if [ "$s" != "$DIRECTSDK_COMMIT" ]; then
-          c_red "  $n — DirectSDK plugin ${s:-missing}, pinned ${DIRECTSDK_COMMIT%"${DIRECTSDK_COMMIT#???????}"} — amphoractl up"; bad=1
+        if [ -z "$dsdk_arch" ]; then
+          c_red "  $n — cannot tell the VM's CPU, so Claude Code is unchecked"; bad=1
+        else
+          s="$(podman exec "$C_HERMES" sh -c "$DIRECTSDK_STATE_SH" _ \
+                 "$(claude_code_hashes "$dsdk_arch" | cut -d' ' -f2)" "$n" </dev/null 2>&1 || echo FAILED)"
+          case "$s" in *PLUGIN*) c_red "  $n — DirectSDK plugin missing, or not the pinned files — amphoractl up"; bad=1 ;; esac
+          case "$s" in *BIN*) c_red "  $n — Claude Code missing, or not the pinned $CLAUDE_CODE_PIN — amphoractl up"; bad=1 ;; esac
+          case "$s" in *FAILED*) c_red "  $n — could not check DirectSDK: $s"; bad=1 ;; esac
         fi
-        s="$(podman exec "$C_HERMES" "$CLAUDE_CODE_BIN" --version </dev/null 2>/dev/null | tr -d '\r' || true)"
-        case "$s" in
-          "$CLAUDE_CODE_PIN"*) ;;
-          *) c_red "  $n — Claude Code ${s:-missing}, pinned $CLAUDE_CODE_PIN — amphoractl up"; bad=1 ;;
-        esac
         if ! podman inspect "$C_HERMES" --format '{{range .Config.Env}}{{println .}}{{end}}' 2>/dev/null \
              | grep -qx "CLAUDE_SUBSCRIPTION_DIRECTSDK_COMMAND=$CLAUDE_CODE_BIN"; then
           c_red "  $n — Hermes was started without Claude Code's path — amphoractl up"; bad=1

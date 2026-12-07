@@ -52,12 +52,16 @@ login is a token, not a sign-in:
    subscription, and copy the token it prints (it lasts a year).
 2. `amphoractl secrets set profiles`, and paste it at `CLAUDE_CODE_OAUTH_TOKEN`. An API
    key (`sk-ant-api…`) is refused: it would bill the API, not the plan.
-3. `amphoractl up`. It installs the plugin into the profile from one pinned commit,
-   checking every file against its hash, and Claude Code from npm at one pinned version,
-   into the data volume where no sandbox reaches. Snapshots leave Claude Code out, and
-   the next `up` puts it back. An upgrade of either is a commit to `lib/profiles.sh`.
+3. `amphoractl up`. It fetches the plugin at one pinned commit and Claude Code's native
+   binary at one pinned version (the npm registry's Linux tarball for the VM's CPU),
+   checks every file against a hash recorded in `lib/profiles.sh` on the Mac, and copies
+   them into the data volume from a container with no network, where no sandbox reaches.
+   No package manager or install script runs. `up` and `doctor` re-check the hashes, and
+   any extra file in the plugin's folder counts as tampering. Snapshots leave Claude Code
+   out, and the next `up` puts it back. An upgrade of either is a commit.
 
-The plugin's settings are in `etc/config.yaml`, because a served profile's own are ignored:
+The plugin's settings are in `etc/config.yaml`, which every profile inherits and none may
+override (`plugins` is not in `PROFILE_OVERRIDES`):
 `extra_usage: stop`, so a request past the plan limit is refused rather than billed as
 extra usage; `isolate_profile_logins`, so no profile without its own token can use the
 subscription; and at most two Claude Code processes at once, about 250 MB each. Without

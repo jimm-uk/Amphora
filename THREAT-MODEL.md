@@ -189,10 +189,17 @@ that has been overlooked.
 - **Third-party code in the Hermes process** (when a profile uses DirectSDK). The plugin
   is Python that Hermes imports, and Claude Code is a Node program it starts, both in the
   `hermes` container, which holds every secret and the engine's client certificates. Both
-  are pinned (a commit with a hash per file, and an npm version) and installed where no
-  sandbox reaches, and Claude Code runs with no tools, no session files and its own
-  updater off. A compromised release still has Hermes' reach, so a pin moves only after
-  reading what changed. Anthropic has not approved this way of using a subscription.
+  are pinned by sha256 (each plugin file, and Claude Code's binary), checked on the Mac,
+  copied in without network, re-checked by `up` and `doctor`, and kept where no sandbox
+  reaches. Claude Code runs with no tools, no session files, no `CLAUDE.md` or `@file`
+  reading and its updater off; Hermes' child-env policy strips every key Hermes holds
+  from its environment, and `doctor` fails if that policy did not load. The plugin sends
+  requests only to `api.anthropic.com` through a loopback relay that admits one request
+  per turn. A compromised release still has Hermes' reach, so a pin moves only after
+  reading what changed. The plugin reads its settings, including `upstream_url` (where the
+  login token goes), from each profile's config; profiles cannot set them, but a dashboard
+  edit could until the next `config push`. Anthropic has not approved this way of using a
+  subscription.
 - **dind is privileged.** A sandbox escape into dind is root in the VM. Narrow shares are
   the mitigation, and they are worth keeping narrow.
 - **Hermes holds everything.** A Hermes compromise reaches every secret and the engine.

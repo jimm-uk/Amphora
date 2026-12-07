@@ -63,8 +63,10 @@ kanban:
   dispatch_profiles: []
 
 # DirectSDK, the Claude-subscription provider a profile may use (etc/profiles/README.md).
-# Inert unless a profile names it and `up` has installed the plugin there. Read from this
-# file (the default profile's), which a served profile cannot override:
+# Inert unless a profile names it and `up` has installed the plugin there. The plugin reads
+# its settings from the serving profile's config, and every profile's config is this file
+# with only PROFILE_OVERRIDES replaced, so these apply to all and no profile can change
+# them (isolate_profile_logins is read from the default's alone, which is also this file):
 #   - extra_usage: stop. Past the plan limit a request is refused rather than billed as
 #     extra usage, and Anthropic may bill a third-party app from extra usage outright.
 #   - isolate_profile_logins: only a profile with its own token (CLAUDE_CODE_OAUTH_TOKEN,
