@@ -756,9 +756,14 @@ profiles_doctor() {
     # The plugin falls back to an unscrubbed environment for Claude Code, with a warning,
     # when Hermes' child-env policy cannot be imported. That would hand it every key
     # Hermes holds, so it is a failure here.
-    if podman logs "$C_HERMES" 2>&1 | grep -q "child-env policy is unavailable"; then
-      c_red "  DirectSDK: Hermes' child-env scrub did not load — Claude Code inherits every secret"; bad=1
-    fi
+    # Read whole and matched with case, never `... | grep -q`: under pipefail a grep that
+    # stops at its match fails the writer, and the pipeline with it, so a long log would
+    # hide the very line looked for.
+    s="$(podman logs "$C_HERMES" 2>&1 || true)"
+    case "$s" in
+      *"child-env policy is unavailable"*)
+        c_red "  DirectSDK: Hermes' child-env scrub did not load — Claude Code inherits every secret"; bad=1 ;;
+    esac
   fi
   disk="$(profiles_on_disk | tr '\n' ' ')"
   if ! profiles_enabled; then
@@ -842,10 +847,16 @@ profiles_doctor() {
           case "$s" in *BIN*) c_red "  $n — Claude Code missing, or not the pinned $CLAUDE_CODE_PIN — amphoractl up"; bad=1 ;; esac
           case "$s" in *FAILED*) c_red "  $n — could not check DirectSDK: $s"; bad=1 ;; esac
         fi
-        if ! podman inspect "$C_HERMES" --format '{{range .Config.Env}}{{println .}}{{end}}' 2>/dev/null \
-             | grep -qx "CLAUDE_SUBSCRIPTION_DIRECTSDK_COMMAND=$CLAUDE_CODE_BIN"; then
-          c_red "  $n — Hermes was started without Claude Code's path — amphoractl up"; bad=1
-        fi ;;
+        # Matched with case, one whole line (pipefail: see the log check above).
+        s="$(podman inspect "$C_HERMES" --format '{{range .Config.Env}}{{println .}}{{end}}' 2>/dev/null || true)"
+        case "
+$s
+" in
+          *"
+CLAUDE_SUBSCRIPTION_DIRECTSDK_COMMAND=$CLAUDE_CODE_BIN
+"*) ;;
+          *) c_red "  $n — Hermes was started without Claude Code's path — amphoractl up"; bad=1 ;;
+        esac ;;
     esac
     for s in $(profile_keys "$n" 2>/dev/null); do
       s="$(profile_secret_of "$s")"
