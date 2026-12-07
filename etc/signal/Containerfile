@@ -1,4 +1,7 @@
 FROM docker.io/library/python:3.12-alpine
-COPY relay.py /
+# --chmod: the image runs as a user other than the file's owner, and a checkout made under
+# umask 027 leaves the source 0640, which that user cannot read. It took the Signal relay
+# down on 2026-12-07 after a promote rewrote relay.py.
+COPY --chmod=0644 relay.py /
 USER nobody
 ENTRYPOINT ["python", "-u", "-B", "/relay.py"]

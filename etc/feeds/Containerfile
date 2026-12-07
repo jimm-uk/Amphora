@@ -13,7 +13,10 @@ ARG HOST_GID
 RUN if [ -z "$HOST_UID" ] || [ -z "$HOST_GID" ]; then \
       echo "HOST_UID and HOST_GID are required — build with amphoractl" >&2; exit 1; fi \
     && mkdir -p /app /state /inbox && chown "$HOST_UID:$HOST_GID" /state /inbox
-COPY fetch.py feeds.csv /app/
+# --chmod: the image runs as a user other than the file's owner, and a checkout made under
+# umask 027 leaves the source 0640, which that user cannot read. It took the Signal relay
+# down on 2026-12-07 after a promote rewrote relay.py.
+COPY --chmod=0644 fetch.py feeds.csv /app/
 # A list that does not parse fails the build, not the first fetch.
 RUN python /app/fetch.py --validate
 ENV PYTHONDONTWRITEBYTECODE=1
