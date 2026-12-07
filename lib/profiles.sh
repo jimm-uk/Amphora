@@ -66,7 +66,7 @@ PROFILE_SECRET_DIR="/run/secrets"
 #     alone (providers/__init__.py _scan_home_layer). No Python dependencies;
 #   - Claude Code's native binary, from the npm registry's per-platform tarball for the
 #     VM's CPU (the same file npm would pick), into $DATA_ROOT/amphora, which no sandbox
-#     mounts. Sonnet 5.5 needs 2.1.284+. Snapshots leave it out; `up` puts it back.
+#     mounts. Opus 5.5 needs 2.1.280+ (Sonnet 5.5 2.1.284+). Snapshots leave it out; `up` puts it back.
 #     Hermes finds it by CLAUDE_SUBSCRIPTION_DIRECTSDK_COMMAND, read from the process
 #     environment (hermes_cli/auth_external_process.py).
 # `up` and doctor check every installed file against these hashes, and any other file in

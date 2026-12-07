@@ -345,7 +345,7 @@ that a matter of picking a chat — or for good by editing the config and runnin
 **Profiles** add personalities on other models, each reached through a Signal group of its
 own (`AMPHORA_PROFILES`); direct messages and email stay on the default. Two are set up:
 `codex` runs GPT-6.2 Sol on a ChatGPT subscription (`profiles login codex`), and `claude`
-runs Sonnet 5.5 on a Claude subscription through Nous' experimental DirectSDK plugin, with a
+runs Opus 5.5 on a Claude subscription through Nous' experimental DirectSDK plugin, with a
 token from `claude setup-token` stored by `secrets set profiles`. Neither has fallbacks, and a
 profile without its key or token is simply off. Anthropic has not approved the DirectSDK
 route; read [etc/profiles/README.md](etc/profiles/README.md) before turning it on.
