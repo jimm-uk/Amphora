@@ -19,9 +19,13 @@ has the mechanics, `THREAT-MODEL.md` the boundary. This is what goes in a folder
 Keys are never written here. Each provider a profile names, including those it inherits
 for fallbacks and auxiliary tasks, needs its key as a podman secret named after the
 variable, lower-cased: `openrouter_api_key`, `anthropic_api_key`, or a custom provider's
-`key_env`. `amphoractl secrets set profiles` asks for each missing one. Hermes reads them
-from files under `/run/secrets` in its container, through a `secrets.command` helper that
-`config push` generates into the profile's config.
+`key_env`. `amphoractl secrets set profiles` asks for each missing one, and Enter skips
+it. Every profile key is optional: a profile whose keys are not all stored is off. It is
+not created, routed or given a key, its group's messages go to the default profile, and
+`up`, `doctor` and `config push` say so and carry on. Store the key and run `up` to turn
+it on. OpenRouter's key is the default profile's own, so `secrets set` still requires it.
+Hermes reads the keys from files under `/run/secrets` in its container, through a
+`secrets.command` helper that `config push` generates into the profile's config.
 
 A provider amphoractl has no key for is refused: `PROFILE_PROVIDER_KEYS` in
 `lib/profiles.sh` is the list, and `custom` names its own with `key_env`, which must be an
