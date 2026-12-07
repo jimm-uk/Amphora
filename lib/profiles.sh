@@ -501,7 +501,7 @@ profiles_on_disk() {
 
 # doctor's section. 1 if anything fails.
 profiles_doctor() {
-  local bad=0 disk n g live s envkeys
+  local bad=0 disk n g live plive s envkeys
   echo "profiles"
   if ! running "$C_HERMES"; then c_ylw "  needs hermes running"; return 0; fi
   disk="$(profiles_on_disk | tr '\n' ' ')"
@@ -540,18 +540,19 @@ profiles_doctor() {
       *" $n "*) ;;
       *) c_red "  $n — not in the volume — amphoractl up creates it"; bad=1; continue ;;
     esac
-    live="$(podman exec "$C_HERMES" cat "$DATA_ROOT/profiles/$n/config.yaml" </dev/null 2>/dev/null | tr -d '\r' || true)"
-    if [ -z "$live" ]; then
+    # plive, not live: live is the default config, which the next profile's route check reads.
+    plive="$(podman exec "$C_HERMES" cat "$DATA_ROOT/profiles/$n/config.yaml" </dev/null 2>/dev/null | tr -d '\r' || true)"
+    if [ -z "$plive" ]; then
       c_red "  $n — no config.yaml — amphoractl config push"; bad=1; continue
     fi
-    s="$(toolsets_missing "$live")"
+    s="$(toolsets_missing "$plive")"
     if [ -n "$s" ]; then
       c_red "  $n — not disabled:$s — the agent can run code in the Hermes container"; bad=1
     fi
-    if printf '%s\n' "$live" | awk '/^[^[:space:]#]/ { top = $1 } top == "platforms:" && /enabled:/ { f = 1 } END { exit !f }'; then
+    if printf '%s\n' "$plive" | awk '/^[^[:space:]#]/ { top = $1 } top == "platforms:" && /enabled:/ { f = 1 } END { exit !f }'; then
       c_red "  $n — its config sets a platform's enabled: a second bot, or one switched off"; bad=1
     fi
-    if printf '%s\n' "$live" | grep -Eq '^[[:space:]]*-?[[:space:]]*(api_key|key_cmd|token)[[:space:]]*:'; then
+    if printf '%s\n' "$plive" | grep -Eq '^[[:space:]]*-?[[:space:]]*(api_key|key_cmd|token)[[:space:]]*:'; then
       c_red "  $n — its live config holds a credential, so every snapshot does"; bad=1
     fi
     # Key names only; values are never read out.
