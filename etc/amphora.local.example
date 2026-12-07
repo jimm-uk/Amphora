@@ -145,8 +145,9 @@
 # name=<group id> pairs, space-separated; each group must also be in AMPHORA_SIGNAL_GROUPS.
 # A message in that group goes to the profile; direct messages and email stay on the
 # default. Each name needs etc/profiles/<name>/config.yaml (etc/profiles/README.md), and
-# its keys are podman secrets (amphoractl secrets set profiles), or for a subscription
-# provider a sign-in (amphoractl profiles login <name>). A new profile needs `up`,
+# its keys are podman secrets (amphoractl secrets set profiles: the Claude profile's is
+# the token `claude setup-token` prints), or for a sign-in provider a login (amphoractl
+# profiles login <name>). A profile without its key is off. A new profile needs `up`,
 # not just `config push`, because dind has to share its folders. Unset: no profiles.
 #AMPHORA_PROFILES="claude=aBcD...= codex=eFgH...="
 

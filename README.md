@@ -254,7 +254,8 @@ link and each optional service, and says what to do about anything red.
 |---|---|
 | `config push` | apply `etc/config.yaml` and `etc/amphora.local`; recreates Hermes |
 | `build-sandbox` · `reset-sandbox` | rebuild the agent's image; discard its container |
-| `secrets set` · `secrets set email` · `secrets list\|rm` | podman's secret store |
+| `secrets set` · `secrets set email` · `secrets set profiles` · `secrets list\|rm` | podman's secret store |
+| `profiles login <name>` | sign a profile in to its subscription (Codex) |
 | `shares` | what the machine must share, what it does, and the `init` command for it |
 | `signal …` | `register`, `verify`, `pin`, `name`, `send`, `groups`, `status`, `logs`, `reset` |
 | `feeds …` | `ls`, `held`, `check <url>`, `push`, `run`, `replay` |
@@ -321,8 +322,8 @@ sees. Its settings are `etc/searxng/settings.yml`, copied in on every `up`; keep
 
 ## Models
 
-All through OpenRouter, set in `etc/config.yaml`, chosen on the cost of running a fixed
-benchmark end to end rather than on price per token:
+The default profile's models all go through OpenRouter, set in `etc/config.yaml`, chosen on
+the cost of running a fixed benchmark end to end rather than on price per token:
 
 | Role | Model |
 |---|---|
@@ -341,6 +342,14 @@ Switch for one conversation with `/model <name>` in chat — a Signal group per 
 that a matter of picking a chat — or for good by editing the config and running
 `config push`; sessions and memory survive either way.
 
+**Profiles** add personalities on other models, each reached through a Signal group of its
+own (`AMPHORA_PROFILES`); direct messages and email stay on the default. Two are set up:
+`codex` runs GPT-6.2 Sol on a ChatGPT subscription (`profiles login codex`), and `claude`
+runs Sonnet 5.5 on a Claude subscription through Nous' experimental DirectSDK plugin, with a
+token from `claude setup-token` stored by `secrets set profiles`. Neither has fallbacks, and a
+profile without its key or token is simply off. Anthropic has not approved the DirectSDK
+route; read [etc/profiles/README.md](etc/profiles/README.md) before turning it on.
+
 `provider_routing` asks OpenRouter to avoid hosts that keep or train on requests. **Set the
 same thing on your OpenRouter account** (privacy settings, deny data collection): the account
 setting is the one that binds, for every request on the key, and it does not travel with a
@@ -353,7 +362,9 @@ new key or a new machine.
 `secrets set` reads each value with echo off and hands it straight to `podman secret create`.
 Podman injects them into the containers that need them at start. Nothing sensitive is written
 to the checkout, and `terminal.docker_forward_env` stays empty, so **no credential reaches the
-sandbox**.
+sandbox**. Profile keys, including the Claude subscription token, are mounted as files into
+Hermes alone and read into that profile's scope; the Codex sign-in lives in the profile's
+`auth.json` in the volume.
 
 Podman's default secret driver stores values base64-encoded inside the VM, not encrypted. That
 keeps them off the Mac's disk and out of git, but it is not a vault; FileVault is what protects
@@ -495,7 +506,9 @@ Everything the agent has learned lives in podman volumes inside the VM, and
 A snapshot stops Hermes for a few seconds, so its SQLite state is copied whole rather than
 torn. It covers `hermes-data` and, with Signal, `amphora-signal-data`; the other volumes
 rebuild themselves. Caches are left out (about 55 MB instead of 1.8 GB), so a restored agent
-re-downloads its tooling on first use. `doctor` warns when the newest snapshot is over a week old.
+re-downloads its tooling on first use. Subscription sign-ins and Claude Code are left out too:
+after a restore, `up` reinstalls Claude Code and `profiles login codex` signs Codex in again.
+`doctor` warns when the newest snapshot is over a week old.
 The snapshot that `rollback --data` would need is kept, however old. The nightly job records
 where podman was when you scheduled it: after moving between Podman Desktop and Homebrew, run
 `backup schedule on` again.
@@ -590,7 +603,9 @@ podman machine stop amphora && podman machine rm amphora   # deletes its volumes
 podman machine start amphora
 ./bin/amphoractl shares                  # every line green
 ./bin/amphoractl secrets set             # the secret store went with the machine
+./bin/amphoractl secrets set profiles    # with profiles: their keys and the Claude token
 ./bin/amphoractl restore && ./bin/amphoractl up && ./bin/amphoractl doctor
+./bin/amphoractl profiles login codex    # with profiles: sign-ins are not in snapshots
 ```
 
 Sessions, memories, skills and the Signal account come back; caches, the search config, TLS
@@ -661,6 +676,7 @@ connects the pieces, limits what they can reach and keeps them backed up.
 |---|---|
 | [THREAT-MODEL.md](THREAT-MODEL.md) | what is protected, from whom, and what risk remains |
 | [SIGNAL.md](SIGNAL.md) · [EMAIL.md](EMAIL.md) · [FEEDS.md](FEEDS.md) | why each channel is shaped as it is |
+| [etc/profiles/](etc/profiles/README.md) | profiles: Claude and Codex on their own models and subscriptions |
 | [tools/obsidian-kanban/](tools/obsidian-kanban/README.md) | an optional task board shared with the agent, kept in [Obsidian](https://obsidian.md) |
 | [tools/research-review/](tools/research-review/RESEARCH-STANDARD.md) | the standard the agent's research is checked against |
 
