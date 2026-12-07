@@ -1,8 +1,8 @@
 # The `claude` profile: Anthropic's API, keyed by ANTHROPIC_API_KEY (amphoractl secrets set
 # profiles). Only model, fallback_providers, auxiliary and provider_routing may be set
-# here; everything else comes from etc/config.yaml. Auxiliary tasks (titles, compression,
-# approval, vision) are inherited and run on GLM 5.3 Flash, which needs the OpenRouter key
-# as well; amphoractl works that out from the providers named.
+# here; everything else comes from etc/config.yaml. Vision, titles and approval run on
+# GLM 5.3 Flash, which needs the OpenRouter key as well; amphoractl works that out from
+# the providers named.
 model:
   provider: anthropic
   default: claude-sonnet-5-5
@@ -10,3 +10,21 @@ model:
 # No fallbacks: a weaker model taking over mid-task can wreck a coding project, so a
 # failed turn is better than a substituted one.
 fallback_providers: []
+
+# Compression summarises this profile's long sessions on its own model (on the API key): a cheaper
+# summariser loses detail a coding session needs (the user's decision, 2026-12-07; usage
+# and cost are being watched). The other side tasks stay on GLM 5.3 Flash. A profile
+# replaces the whole auxiliary block, so the others are repeated from etc/config.yaml.
+auxiliary:
+  vision:
+    provider: openrouter
+    model: z-ai/glm-5.3-flash
+  compression:
+    provider: anthropic
+    model: claude-sonnet-5-5
+  title_generation:
+    provider: openrouter
+    model: z-ai/glm-5.3-flash
+  approval:
+    provider: openrouter
+    model: z-ai/glm-5.3-flash

@@ -24,9 +24,41 @@ toolsets_missing() {
   printf '%s' "$missing"
 }
 
+# Every agent sandbox dind runs, as parallel arrays: its id, the profile it serves and
+# its /proc/self/mounts. Each profile gets a sandbox of its own, named here by the
+# profile home its binds come from, "default" for none. Empty when none is running.
+doctor_sandboxes() {
+  DS_IDS=(); DS_NAMES=(); DS_MOUNTS=()
+  local id n
+  for id in $(podman exec "$C_DIND" docker ps -q --filter label=hermes-task-id 2>/dev/null | tr -d '\r' || true); do
+    n="$(podman exec "$C_DIND" docker inspect "$id" \
+          --format '{{range .Mounts}}{{.Source}}{{"\n"}}{{end}}' 2>/dev/null \
+        | tr -d '\r' | sed -n "s|^$DATA_ROOT/profiles/\([^/]*\)/.*|\1|p" | sort -u | head -1 || true)"
+    DS_IDS+=("$id")
+    DS_NAMES+=("${n:-default}")
+    DS_MOUNTS+=("$(podman exec "$C_DIND" docker exec "$id" cat /proc/self/mounts 2>/dev/null | tr -d '\r' || true)")
+  done
+}
+
+# The sandboxes doctor should check and cannot, because none is running, each after a
+# space: the default's and every profile's that is on.
+doctor_sandboxes_absent() {
+  local n j seen out=""
+  for n in default $(profile_ready_names); do
+    seen=0; j=0
+    while [ "$j" -lt "${#DS_IDS[@]}" ]; do
+      [ "${DS_NAMES[$j]}" = "$n" ] && seen=1
+      j=$((j + 1))
+    done
+    [ "$seen" = 1 ] || out="$out $n"
+  done
+  printf '%s' "$out"
+}
+
 cmd_doctor() {
   have_podman
   local ok=0
+  DS_IDS=(); DS_NAMES=(); DS_MOUNTS=()
   echo "podman"
   info "$(podman --version)"
 
@@ -193,12 +225,8 @@ cmd_doctor() {
   if ! running "$C_DIND"; then
     c_ylw "  dind is down, so none of these binds can be checked"
   else
-    local ex_i sbid sbmounts ex_host ex_dind ex_sb ex_mode dseen hseen opts eff
-    sbid="$(podman exec "$C_DIND" sh -c 'docker ps -q --filter label=hermes-task-id | head -1' 2>/dev/null | tr -d '\r' || true)"
-    sbmounts=""
-    if [ -n "$sbid" ]; then
-      sbmounts="$(podman exec "$C_DIND" docker exec "$sbid" cat /proc/self/mounts 2>/dev/null | tr -d '\r' || true)"
-    fi
+    local ex_i ex_host ex_dind ex_sb ex_mode dseen hseen opts eff j sbn sbok sbbad
+    doctor_sandboxes
     ex_i=0
     while [ "$ex_i" -lt "${#EX_SB[@]}" ]; do
       ex_host="${EX_HOST[$ex_i]}"; ex_dind="${EX_DIND[$ex_i]}"
@@ -220,31 +248,37 @@ cmd_doctor() {
         continue
       fi
       # The sandbox side is the half config.yaml controls, and the only place a declared
-      # read-only mount is actually enforced. Read it off the running sandbox rather than
-      # assuming the entry took.
-      if [ -n "$sbmounts" ]; then
-        opts="$(printf '%s\n' "$sbmounts" | awk -v want="$ex_sb" '$2 == want { print $4 }' | tail -1 || true)"
+      # read-only mount is actually enforced. Read it off every running sandbox, one per
+      # profile, rather than assuming the entry took.
+      if [ "${#DS_IDS[@]}" -eq 0 ]; then
+        c_grn "  $ex_sb — $dseen entries visible to the inner engine"
+        continue
+      fi
+      sbok=""; sbbad=0; j=0
+      while [ "$j" -lt "${#DS_IDS[@]}" ]; do
+        sbn="${DS_NAMES[$j]}"
+        opts="$(printf '%s\n' "${DS_MOUNTS[$j]}" | awk -v want="$ex_sb" '$2 == want { print $4 }' | tail -1 || true)"
+        j=$((j + 1))
         if [ -z "$opts" ]; then
-          c_red "  $ex_sb — dind has it, the running sandbox does not"
-          info "  the sandbox predates the mount, or the config never reached Hermes:"
-          info "  amphoractl config push && amphoractl reset-sandbox"
-          ok=1
-          continue
+          c_red "  $ex_sb — dind has it, the $sbn sandbox does not"; sbbad=1; continue
         fi
         case ",$opts," in *,ro,*) eff="ro" ;; *) eff="rw" ;; esac
         if [ "$eff" != "$ex_mode" ]; then
-          c_red "  $ex_sb — declared $ex_mode, mounted $eff in the sandbox"
-          ok=1
-          continue
+          c_red "  $ex_sb — declared $ex_mode, mounted $eff in the $sbn sandbox"; ok=1; continue
         fi
-        c_grn "  $ex_sb — $dseen entries, $eff in the sandbox"
-      else
-        c_grn "  $ex_sb — $dseen entries visible to the inner engine"
+        sbok="$sbok, $sbn"
+      done
+      if [ "$sbbad" = 1 ]; then
+        info "  that sandbox predates the mount, or the config never reached Hermes:"
+        info "  amphoractl config push && amphoractl reset-sandbox"
+        ok=1
       fi
+      [ -z "$sbok" ] || c_grn "  $ex_sb — $dseen entries, $ex_mode in sandbox ${sbok#, }"
     done
-    if [ -z "$sbmounts" ]; then
-      info "no agent sandbox running, so the sandbox half is unverified — ask the agent"
-      info "to run a command, then re-run doctor to confirm each mount and its ro/rw"
+    sbn="$(doctor_sandboxes_absent)"
+    if [ -n "$sbn" ]; then
+      info "no sandbox running for:$sbn — unverified there. Ask that profile to run a"
+      info "command, then re-run doctor to confirm each mount and its ro/rw"
     fi
   fi
 
@@ -290,7 +324,7 @@ cmd_doctor() {
   if ! running "$C_DIND" || ! running "$C_HERMES"; then
     c_ylw "  needs both hermes and dind running"
   else
-    local dp hino dino dbad=0 sbm src dst covered downer
+    local dp hino dino dbad=0 sbm src dst covered downer sbid nread
     # The idmap maps one fixed uid. If a Hermes release changes the uid its image runs
     # as, the mapping silently stops matching and the sandbox is refused again.
     downer="$(podman exec "$C_HERMES" stat -c %u "$DATA_ROOT" 2>/dev/null | tr -d '\r' || true)"
@@ -314,7 +348,10 @@ cmd_doctor() {
     else
       c_grn "  $(echo $DATA_SHARED | wc -w | tr -d ' ') paths shared read-only into dind, current"
     fi
-    if [ -n "$sbid" ]; then
+    # Every running sandbox, one per profile, reading the paths its own profile shares.
+    j=0
+    while [ "$j" -lt "${#DS_IDS[@]}" ]; do
+      sbid="${DS_IDS[$j]}"; sbn="${DS_NAMES[$j]}"; j=$((j + 1)); nread=0; sbbad=0
       sbm="$(podman exec "$C_DIND" docker inspect "$sbid" \
         --format '{{range .Mounts}}{{.Source}}|{{.Destination}}{{"\n"}}{{end}}' 2>/dev/null | tr -d '\r' || true)"
       while IFS='|' read -r src dst; do
@@ -325,23 +362,26 @@ cmd_doctor() {
           case "$src" in "$DATA_ROOT/$dp"|"$DATA_ROOT/$dp"/*) covered=1 ;; esac
         done
         if [ "$covered" = 0 ]; then
-          c_ylw "  sandbox asks for $src — not shared, arrives empty"
+          c_ylw "  the $sbn sandbox asks for $src — not shared, arrives empty"
           info "  expected for credential files; anything else belongs in DATA_SHARED"
           continue
         fi
         if podman exec "$C_DIND" docker exec "$sbid" sh -c \
              'if [ -d "$1" ]; then ls "$1"; else head -c1 "$1"; fi' _ "$dst" >/dev/null 2>&1; then
-          c_grn "  $dst — readable by the sandbox user"
+          nread=$((nread + 1))
         else
-          c_red "  $dst — the sandbox user cannot read it"
-          info "  check the idmap (AMPHORA_UID/AMPHORA_GID) and that the image's /root is 0711"
-          info "  — amphoractl build-sandbox"
-          ok=1
+          c_red "  $dst — the $sbn sandbox user cannot read it"; sbbad=1
         fi
       done <<EOF
 $sbm
 EOF
-    fi
+      if [ "$sbbad" = 1 ]; then
+        info "  check the idmap (AMPHORA_UID/AMPHORA_GID) and that the image's /root is 0711"
+        info "  — amphoractl build-sandbox"
+        ok=1
+      fi
+      [ "$nread" -eq 0 ] || c_grn "  $sbn sandbox — $nread Hermes paths readable by the sandbox user"
+    done
   fi
 
   echo "user mapping"

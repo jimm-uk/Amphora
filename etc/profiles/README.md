@@ -8,7 +8,8 @@ has the mechanics, `THREAT-MODEL.md` the boundary. This is what goes in a folder
 - `config.yaml`, tracked. **Overrides only**, and only the top-level blocks `model`,
   `fallback_providers`, `auxiliary` and `provider_routing`. The shipped profiles set
   `fallback_providers: []`, so a failed turn fails rather than passing to a weaker
-  model. `config push` builds the profile's config from `etc/config.yaml` with those
+  model, and compress their sessions on their own model rather than GLM Flash.
+  `config push` builds the profile's config from `etc/config.yaml` with those
   blocks replaced, so the profile inherits everything that keeps the stack safe:
   disabled toolsets, disabled skills, no credentials forwarded to the sandbox, the
   mounts. Any other key is refused. So is a credential (`api_key`, `key_cmd`, `token`)

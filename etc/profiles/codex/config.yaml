@@ -11,6 +11,23 @@ model:
   default: gpt-6.2-sol
 
 # No fallbacks: a weaker model taking over mid-task can wreck a coding project, so a
-# failed turn is better than a substituted one. Auxiliary tasks (titles, compression,
-# approval, vision) are still inherited, on GLM 5.3 Flash via OpenRouter.
+# failed turn is better than a substituted one.
 fallback_providers: []
+
+# Compression summarises this profile's long sessions on its own model (on the subscription): a cheaper
+# summariser loses detail a coding session needs (the user's decision, 2026-12-07; usage
+# and cost are being watched). The other side tasks stay on GLM 5.3 Flash. A profile
+# replaces the whole auxiliary block, so the others are repeated from etc/config.yaml.
+auxiliary:
+  vision:
+    provider: openrouter
+    model: z-ai/glm-5.3-flash
+  compression:
+    provider: openai-codex
+    model: gpt-6.2-sol
+  title_generation:
+    provider: openrouter
+    model: z-ai/glm-5.3-flash
+  approval:
+    provider: openrouter
+    model: z-ai/glm-5.3-flash
