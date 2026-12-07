@@ -62,15 +62,21 @@ login is a token, not a sign-in:
 
 The plugin's settings are in `etc/config.yaml`, which every profile inherits and none may
 override (`plugins` is not in `PROFILE_OVERRIDES`):
-`extra_usage: stop`, so a request past the plan limit is refused rather than billed as
-extra usage; `isolate_profile_logins`, so no profile without its own token can use the
+`extra_usage: notify`, which warns once if the account starts drawing extra usage;
+`isolate_profile_logins`, so no profile without its own token can use the
 subscription; and at most two Claude Code processes at once, about 250 MB each. Without
 the token the profile is off, as with any missing key.
+
+**Switch extra usage off on your Claude account** (claude.ai settings). That, not the
+plugin, is what stops a charge: Anthropic then refuses past the plan limit. The plugin's
+`stop` mode would refuse instead, but it checks usage before every turn, and Claude Code
+reports none for a `setup-token` login, so under `stop` every turn is refused.
 
 Know what this is before turning it on. Anthropic has not approved this route: its terms
 restrict a subscription's credentials in third-party tools, and it may bill a third-party
 app's use as extra usage rather than plan usage (the plugin then reports "Third-party apps
-now draw from your extra usage"; with `extra_usage: stop` that is a refusal, not a charge).
+now draw from your extra usage"; with extra usage off on the account that is a refusal,
+not a charge).
 The account is at stake, not only the money. The plugin is marked experimental, and
 `doctor` checks only that the pinned versions are in place, not that a turn succeeds.
 

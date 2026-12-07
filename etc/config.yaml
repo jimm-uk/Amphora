@@ -67,8 +67,11 @@ kanban:
 # its settings from the serving profile's config, and every profile's config is this file
 # with only PROFILE_OVERRIDES replaced, so these apply to all and no profile can change
 # them (isolate_profile_logins is read from the default's alone, which is also this file):
-#   - extra_usage: stop. Past the plan limit a request is refused rather than billed as
-#     extra usage, and Anthropic may bill a third-party app from extra usage outright.
+#   - extra_usage: notify, the plugin's default: warn once when the account starts drawing
+#     extra usage. The guard against paying is extra usage switched off on the Claude
+#     account, so Anthropic refuses past the plan limit. `stop` cannot work with a
+#     `claude setup-token` token: it checks usage before every turn, Claude Code reports
+#     none for that login, and every turn was refused (2026-12-07).
 #   - isolate_profile_logins: only a profile with its own token (CLAUDE_CODE_OAUTH_TOKEN,
 #     a podman secret) may use the subscription; the default and Codex have none.
 #   - max_concurrent: each Claude Code process takes ~250 MB of Hermes' memory limit.
@@ -76,7 +79,7 @@ plugins:
   entries:
     claude-subscription-directsdk-experimental:
       settings:
-        extra_usage: stop
+        extra_usage: notify
         isolate_profile_logins: true
         max_concurrent: 2
 
