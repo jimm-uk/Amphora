@@ -5,7 +5,7 @@
 # ------------------------------------------------------------------ doctor --
 # Keys that must not be in /opt/data/.env, because Hermes lets that file override the
 # environment amphoractl gives it. API_SERVER_KEY is upstream's own and harmless alone.
-ENV_OWNED='(EMAIL|SIGNAL|HERMES|DOCKER|TERMINAL_DOCKER)_[A-Z_]+|[A-Z_]*ALLOW_ALL[A-Z_]*|[A-Z_]+_ALLOWED_USERS|TERMINAL_ENV|SEARXNG_URL|OPENROUTER_API_KEY|API_SERVER_HOST|API_SERVER_ENABLED'
+ENV_OWNED='(EMAIL|SIGNAL|MATRIX|HERMES|DOCKER|TERMINAL_DOCKER)_[A-Z_]+|[A-Z_]*ALLOW_ALL[A-Z_]*|[A-Z_]+_ALLOWED_USERS|TERMINAL_ENV|SEARXNG_URL|OPENROUTER_API_KEY|API_SERVER_HOST|API_SERVER_ENABLED'
 
 # The TOOLSETS_OFF entries a config's agent.disabled_toolsets lacks, each after a space;
 # empty when all are there. $1 is the config's text.
@@ -639,7 +639,7 @@ EOF
     if [ -z "$control" ] || ! podman exec "$C_DIND" nc -z -w 3 "$control" 8080 </dev/null >/dev/null 2>&1; then
       c_ylw "  could not probe — $C_DIND does not reach even $C_SEARX, which it should"
     else
-      for pc in "$C_SIGNAL:8080" "$C_SIGRELAY:8080" "$C_MAIL:2525"; do
+      for pc in "$C_SIGNAL:8080" "$C_SIGRELAY:8080" "$C_MAIL:2525" "$C_MATRIX:8008"; do
         pp="${pc##*:}"; pc="${pc%%:*}"
         running "$pc" || continue
         for ip in $(podman inspect "$pc" --format '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' 2>/dev/null); do
@@ -656,7 +656,7 @@ EOF
         c_red "  reachable by address:$open"
         ok=1
       else
-        c_grn "  the sandbox's engine reaches neither relay nor the Signal daemon"
+        c_grn "  the sandbox's engine reaches no relay, the Signal daemon or the Matrix server"
       fi
     fi
   fi
@@ -817,13 +817,15 @@ except Exception as x:
     fi
   fi
 
+  if ! matrix_doctor; then ok=1; fi
+
   # Regardless of whether a mailbox is configured here: Hermes also reads /opt/data/.env,
   # which its own setup wizard writes, and an allow-all flag or a mailbox set up there is
   # a second, unmanaged configuration this script would otherwise never see.
   if running "$C_HERMES"; then
     echo "gateway access"
     local n v keys allow_all=0
-    for n in GATEWAY_ALLOW_ALL_USERS EMAIL_ALLOW_ALL_USERS; do
+    for n in GATEWAY_ALLOW_ALL_USERS EMAIL_ALLOW_ALL_USERS MATRIX_ALLOW_ALL_USERS; do
       v="$(podman exec "$C_HERMES" printenv "$n" </dev/null 2>/dev/null | tr -d '\r' || true)"
       if [ -n "$v" ]; then
         c_red "  $n=$v in the container — allow-all on an agent with terminal access"
@@ -889,7 +891,7 @@ except Exception as x:
     if [ -n "$sc_same" ]; then
       info "/opt/data/scripts: $sc_same — upstream's, identical to the image's copy"
     fi
-    if printf '%s\n' "$live" | grep -q '^mcp_servers:'; then ext="$ext mcp_servers"; fi
+    if grep -q '^mcp_servers:' <<<"$live"; then ext="$ext mcp_servers"; fi
     if [ -n "$ext" ]; then
       c_ylw "  code that runs in the Hermes container:$ext — check that you put it there"
     else
@@ -906,6 +908,7 @@ except Exception as x:
   clist="$C_DIND $C_HERMES $C_SEARX"
   if signal_enabled; then clist="$clist $C_SIGNAL $C_SIGRELAY"; fi
   if email_enabled; then clist="$clist $C_MAIL"; fi
+  if matrix_ready; then clist="$clist $C_MATRIX"; fi
   if feeds_enabled; then clist="$clist $C_FEEDS"; fi
   for c in $clist; do
     if running "$c"; then c_grn "  $c running"; else c_ylw "  $c not running"; fi

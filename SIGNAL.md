@@ -24,7 +24,7 @@ personal account is not in the blast radius at all.
 
 | | Why not |
 |---|---|
-| Matrix (self-hosted Conduit) | No phone number needed and a strong fit for the stack, but E2EE wants libolm and a proxy container on macOS. The runner-up. |
+| Matrix (self-hosted Conduit) | No phone number needed and a strong fit for the stack, but E2EE wants libolm and a proxy container on macOS. The runner-up, and since 2026-12-09 a channel beside Signal rather than instead of it: Continuwuity, unencrypted rooms over Tailscale ([MATRIX.md](MATRIX.md)). |
 | SimpleX | Best metadata story of any option — no identifiers at all — but no prebuilt image, so simplex-chat has to be built from source. |
 | Telegram / Discord bot | Ten minutes' work and no phone number, but not E2EE, and the bot token is an unauthenticated command channel into an agent with terminal access. |
 | Tailscale + the API server on 8642 | No third-party identity at all and one credential to protect, but no inbound push, so nothing reaches you unless you open the app. Pairs with the `ntfy` adapter if that changes. |

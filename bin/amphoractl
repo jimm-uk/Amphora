@@ -62,9 +62,10 @@ legacy_settings_check
 
 # Everything else is in lib/, one file per subsystem, beside bin/ and so above the mount
 # like the rest of the checkout. The order matters only for settings read at load time:
-# settings.sh first, then signal.sh and email.sh, which extend SECRET_MAP and supply the
-# volume backup.sh snapshots, then profiles.sh, which extends DATA_SHARED. Functions may call across files in any order.
-for _lib in settings signal email profiles feeds common machine mounts doctor lifecycle backup deploy; do
+# settings.sh first, then signal.sh, email.sh and matrix.sh, which extend SECRET_MAP and supply
+# the volumes backup.sh snapshots, then profiles.sh, which extends DATA_SHARED. Functions may
+# call across files in any order.
+for _lib in settings signal email matrix profiles feeds common machine mounts doctor lifecycle backup deploy; do
   # shellcheck disable=SC1090
   . "$STACK_DIR/lib/$_lib.sh"
 done
@@ -90,7 +91,7 @@ amphoractl — Amphora: a containerised Hermes Agent on local Podman
     rm <name|path>   by name, by the folder, or by its /mounts/... path
   shares            folders the podman machine must share, and how to create it
   status            container state + live agent sandboxes
-  logs [hermes|dind|searxng|signal|signal-relay|mail|feeds|agent]
+  logs [hermes|dind|searxng|signal|signal-relay|mail|matrix|feeds|agent]
   config push       re-push etc/config.yaml and restart Hermes
   feeds             AI-watch sources (etc/feeds.csv) — see FEEDS.md
     ls | held [n]   per-source counts and failures; items the filter held back
@@ -106,6 +107,12 @@ amphoractl — Amphora: a containerised Hermes Agent on local Podman
     groups          offer each group the bot is in for AMPHORA_SIGNAL_GROUPS, one
                     session per group; senders are still checked against the allowlist
     reset local | reset server
+  matrix            the Matrix homeserver — see MATRIX.md and: amphoractl matrix status
+    init            make your account (the admin) and the bot's, then close registration
+    rooms [<profile>=<title> ...]   one unencrypted room per profile, you invited;
+                    main is the default profile
+    token           log the bot in again, revoking its old token, and recreate hermes
+    status | logs | reset local
   chat              open an interactive Hermes session
   shell             root shell in the Hermes container
   sandbox           shell in the running agent sandbox container
@@ -160,6 +167,9 @@ case "${1:-}" in
   signal)         shift
                   case "${1:-status}" in status|logs) ;; *) need_podman; owner_check ;; esac
                   cmd_signal ${1+"$@"} ;;
+  matrix)         shift
+                  case "${1:-status}" in status|logs) ;; *) need_podman; owner_check ;; esac
+                  cmd_matrix ${1+"$@"} ;;
   feeds)          shift; cmd_feeds ${1+"$@"} ;;   # owner_check inside, on push and run
   reset-sandbox)  need_podman; owner_check; cmd_reset_sandbox ;;
   backup)         shift

@@ -226,6 +226,9 @@ cmd_rollback() {
     case " $found " in
       *" $VOL_SIGNAL "*) info "Signal's state goes back too, so some conversations may need a session reset." ;;
     esac
+    case " $found " in
+      *" $VOL_MATRIX "*) info "The Matrix server goes back too: messages since then vanish from its rooms." ;;
+    esac
     info "The current state is snapshotted first. Project files are not touched."
     read -r -p "Roll main back to $(git_here rev-parse --short "$prev"), restore that snapshot and run up? [y/N] " a
   else

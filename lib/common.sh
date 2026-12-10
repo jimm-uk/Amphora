@@ -62,6 +62,30 @@ mcs_level_ok() {
 
 running() { [ "$(podman inspect -f '{{.State.Running}}' "$1" 2>/dev/null || echo false)" = "true" ]; }
 
+# For callers about to copy or replace what a container holds open, or to say it is gone.
+# podman's own exit status is not enough: `rm -f` and `stop` are run with their errors
+# hidden, and an engine that cannot be asked (any status but 0 and 1) must not read as
+# "not there".
+absent() {  # $1 = container | volume | secret, $2 = its name
+  local rc=0
+  podman "$1" exists "$2" >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 1 ]
+}
+
+container_removed() {
+  podman rm -f "$1" >/dev/null 2>&1 || true
+  absent container "$1"
+}
+
+# Absent counts as halted. Anything unrecognised, paused or stopping included, does not.
+container_halted() {
+  absent container "$1" && return 0
+  case "$(podman inspect -f '{{.State.Status}}' "$1" 2>/dev/null || true)" in
+    exited|stopped|created|configured|initialized) return 0 ;;
+  esac
+  return 1
+}
+
 # GNU first, then BSD. Not the other way round: GNU `stat -f` is --file-system, so it
 # takes %m for a filename and prints filesystem details for the real one, while BSD
 # rejects -c outright and prints nothing. Empty output when neither works.
@@ -80,7 +104,7 @@ OWNER_LABEL="io.amphora.stack"
 # label: a stack from before the label existed, or no stack at all.
 stack_owner() {
   local c o
-  for c in "$C_HERMES" "$C_DIND" "$C_SEARX" "$C_SIGNAL" "$C_SIGRELAY" "$C_MAIL"; do
+  for c in "$C_HERMES" "$C_DIND" "$C_SEARX" "$C_SIGNAL" "$C_SIGRELAY" "$C_MAIL" "$C_MATRIX" "$C_FEEDS"; do
     o="$(podman inspect -f "{{index .Config.Labels \"$OWNER_LABEL\"}}" "$c" 2>/dev/null | tr -d '\r' || true)"
     case "$o" in ''|'<no value>') continue ;; esac
     printf '%s' "$o"
@@ -103,6 +127,34 @@ owner_check() {
   fi
   die "the running stack belongs to $owner, not this checkout ($STACK_DIR).
   Run this there, or promote your change to it: amphoractl promote (in $owner)"
+}
+
+# Sets NAME="value" in etc/amphora.local: replaces the line if there is one, appends it
+# under a comment if not. The file is sourced, so callers validate the value first; anything
+# less plain than a bare assignment is left for a human. Written through a temp file and
+# `cat >`, so the file keeps its inode and mode. Every step dies on failure, because callers
+# report success on return; the temp file is owner-only (mktemp), since it is a whole copy of
+# the settings, and is kept when the last step fails, since that one may have cut the file short.
+local_setting_write() {
+  local f="$STACK_DIR/etc/amphora.local" name="$1" val="$2" note="$3"
+  [ -f "$f" ] || die "no $f"
+  if grep -Eq "^[[:space:]]*export[[:space:]]+$name=|^[[:space:]]+$name=" "$f"; then
+    die "$name in $f is not a plain assignment — set it by hand to: $val"
+  fi
+  if grep -q "^$name=" "$f"; then
+    local tmp
+    tmp="$(mktemp "$f.tmp.XXXXXX")" || die "could not write beside $f — $name not changed"
+    if ! awk -v line="$name=\"$val\"" -v pre="$name=" \
+         'index($0, pre) == 1 { print line; next } { print }' "$f" > "$tmp"; then
+      rm -f "$tmp"
+      die "could not prepare the new $f — $name not changed"
+    fi
+    cat "$tmp" > "$f" || die "could not write $f — it may be cut short; the whole new version is $tmp"
+    rm -f "$tmp"
+  else
+    printf '\n# %s\n%s="%s"\n' "$note" "$name" "$val" >> "$f" \
+      || die "could not write $f — check its last lines; $name should be: $val"
+  fi
 }
 
 # Research projects carry a shim that finds the canonical checker by walking up to the

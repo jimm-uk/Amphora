@@ -2,7 +2,10 @@
 
 One folder per profile named in `AMPHORA_PROFILES` (`etc/amphora.local`). Each profile is
 a Hermes profile served by the one gateway (`multiplex_profiles`), reached through a
-Signal group of its own; direct messages and email stay on the default. `lib/profiles.sh`
+Signal group of its own, a Matrix room of its own ([MATRIX.md](../../MATRIX.md)), or both;
+direct messages, email and the main Matrix room stay on the default. A profile reached only
+by Matrix is listed by name alone in `AMPHORA_PROFILES`, and `amphoractl matrix rooms`
+makes its room. `lib/profiles.sh`
 has the mechanics, `THREAT-MODEL.md` the boundary. This is what goes in a folder.
 
 - `config.yaml`, tracked. **Overrides only**, and only the top-level blocks `model`,

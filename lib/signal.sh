@@ -356,23 +356,9 @@ signal_group_names() {
   fi
 }
 
-# Sets AMPHORA_SIGNAL_GROUPS in etc/amphora.local: replaces the line if there is one,
-# appends it if not. Anything less plain than a bare assignment is left for a human.
+# Sets AMPHORA_SIGNAL_GROUPS in etc/amphora.local (local_setting_write).
 signal_groups_write() {
-  local f="$STACK_DIR/etc/amphora.local" val="$1"
-  [ -f "$f" ] || die "no $f"
-  if grep -Eq '^[[:space:]]*export[[:space:]]+AMPHORA_SIGNAL_GROUPS=|^[[:space:]]+AMPHORA_SIGNAL_GROUPS=' "$f"; then
-    die "AMPHORA_SIGNAL_GROUPS in $f is not a plain assignment — set it by hand to: $val"
-  fi
-  if grep -q '^AMPHORA_SIGNAL_GROUPS=' "$f"; then
-    local tmp="$f.tmp.$$"
-    awk -v line="AMPHORA_SIGNAL_GROUPS=\"$val\"" \
-      '/^AMPHORA_SIGNAL_GROUPS=/ { print line; next } { print }' "$f" > "$tmp" \
-      && cat "$tmp" > "$f"
-    rm -f "$tmp"
-  else
-    printf '\n# Signal groups the agent answers in, one session each (amphoractl signal groups)\nAMPHORA_SIGNAL_GROUPS="%s"\n' "$val" >> "$f"
-  fi
+  local_setting_write AMPHORA_SIGNAL_GROUPS "$1" "Signal groups the agent answers in, one session each (amphoractl signal groups)"
 }
 
 # Emits the Signal adapter's network and environment, or nothing at all when there is no

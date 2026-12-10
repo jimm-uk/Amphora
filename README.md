@@ -48,7 +48,7 @@ Docker's. The protection comes from the arrangement more than from the engine.
 ### Contents
 
 **Start** [Before you start](#before-you-start) · [Quickstart](#quickstart) · [Commands](#commands)<br>
-**Use** [Folders](#giving-the-agent-a-folder) · [Settings](#settings) · [Models](#models) · [Connecting](#connecting-signal-and-email) · [Signal](#signal) · [Email](#email) · [Feeds](#ai-watch-feeds)<br>
+**Use** [Folders](#giving-the-agent-a-folder) · [Settings](#settings) · [Models](#models) · [Connecting](#connecting-signal-email-and-matrix) · [Signal](#signal) · [Email](#email) · [Matrix](#matrix) · [Feeds](#ai-watch-feeds)<br>
 **Look after** [Backups](#backups) · [Updating Hermes](#updating-hermes) · [Code and runtime](#code-runtime-and-dev) · [Troubleshooting](#troubleshooting)
 
 > **Names.** *Hermes* is the upstream agent, and keeps its name wherever the thing is
@@ -80,6 +80,7 @@ flowchart TB
             sigrelay["amphora-signal-relay<br/>people and groups allowlist"]
             signal["amphora-signal<br/>signal-cli"]
             mail["amphora-mail<br/>recipient allowlist"]
+            matrix["amphora-matrix<br/>closed homeserver"]
             feeds["amphora-feeds<br/>fetch · clean · screen"]
         end
     end
@@ -93,6 +94,7 @@ flowchart TB
     you <--> signalnet
     signalnet <--> signal
     you <--> provider
+    you -- "Element X · Tailscale · 127.0.0.1:8008" --> matrix
 
     checkout -. "amphoractl drives podman" .-> vm
     hermes --- data
@@ -101,6 +103,7 @@ flowchart TB
     hermes -- "amphora-signal-net" --> sigrelay
     sigrelay -- "amphora-signald-net" --> signal
     hermes -- "amphora-mail-net" --> mail
+    hermes -- "amphora-matrix-net" --> matrix
     hermes -- "IMAP, read" --> provider
     mail -- "SMTP, listed recipients only" --> provider
     hermes --> openrouter
@@ -113,17 +116,19 @@ flowchart TB
     classDef untrusted stroke:#d0533f,stroke-width:2px
     classDef guard stroke:#2f8f5b,stroke-width:2px
     class sandbox untrusted
-    class mail,feeds,sigrelay guard
+    class mail,feeds,sigrelay,matrix guard
 ```
 
 <sub>Red: untrusted, the agent's own runtime. Green: a guard the agent cannot reach. The
-sandbox's only routes out are the folders and the web; the two relays, `amphora-signal` and
-`amphora-feeds` sit on networks of their own, which `amphora-dind` never joins.</sub>
+sandbox's only routes out are the folders and the web; the two relays, `amphora-signal`,
+`amphora-matrix` and `amphora-feeds` sit on networks of their own, which `amphora-dind` never
+joins.</sub>
 
 Shell commands, `execute_code` and the file tools work in the sandbox, not in the Hermes
 container or on macOS. Hermes' browser, connector and catalog tools would run in the Hermes
 container, so they are switched off, and `doctor` fails if one comes back. One port is
-published, the dashboard, on `127.0.0.1` only.
+published, the dashboard, on `127.0.0.1` only; with Matrix on, the homeserver's client port
+is a second, on `127.0.0.1` too, for `tailscale serve` to put HTTPS in front of.
 
 ### A message, end to end
 
@@ -246,7 +251,7 @@ link and each optional service, and says what to do about anything red.
 |---|---|
 | `up` · `down` · `status` | start or recreate everything; stop, keeping all state; a quick look |
 | `chat` · `shell` · `sandbox` | talk to the agent; a shell in Hermes; a shell in the sandbox |
-| `logs hermes\|dind\|searxng\|signal\|signal-relay\|mail\|feeds\|agent` | follow a log |
+| `logs hermes\|dind\|searxng\|signal\|signal-relay\|mail\|matrix\|feeds\|agent` | follow a log |
 | `project ls` · `project new <name>` | the agent's projects |
 | `mount ls` · `mount add <path> [name] [--ro]` · `mount rm <name>` | folders the agent can reach |
 
@@ -258,6 +263,7 @@ link and each optional service, and says what to do about anything red.
 | `profiles login <name>` | sign a profile in to its subscription (Codex) |
 | `shares` | what the machine must share, what it does, and the `init` command for it |
 | `signal …` | `register`, `verify`, `pin`, `name`, `send`, `groups`, `status`, `logs`, `reset` |
+| `matrix …` | `init`, `rooms`, `token`, `status`, `logs`, `reset local` |
 | `feeds …` | `ls`, `held`, `check <url>`, `push`, `run`, `replay` |
 
 | Looking after it | |
@@ -362,7 +368,8 @@ new key or a new machine.
 `secrets set` reads each value with echo off and hands it straight to `podman secret create`.
 Podman injects them into the containers that need them at start. Nothing sensitive is written
 to the checkout, and `terminal.docker_forward_env` stays empty, so **no credential reaches the
-sandbox**. Profile keys, including the Claude subscription token, are mounted as files into
+sandbox**. The Matrix bot's token is one more, handed to Hermes alone; the bot's password is
+kept only so `matrix token` can log it in again. Profile keys, including the Claude subscription token, are mounted as files into
 Hermes alone and read into that profile's scope; the Codex sign-in lives in the profile's
 `auth.json` in the volume.
 
@@ -372,13 +379,13 @@ the Mac itself.
 
 ---
 
-## Connecting Signal and email
+## Connecting Signal, email and Matrix
 
-Both come ready-wired: there is nothing to change in Hermes' gateway. Fill in
+All three come ready-wired: there is nothing to change in Hermes' gateway. Fill in
 `etc/amphora.local`, follow the steps below, and `up` starts the extra container, gives it a
 private network and tells the gateway where to find it.
 
-Leave **Channels** in Hermes' dashboard alone for these two. It can only save settings inside
+Leave **Channels** in Hermes' dashboard alone for these. It can only save settings inside
 Hermes; it cannot start the containers they need. An email account saved there could also go
 around the relay that limits who the agent can write to, so `doctor` fails if it finds one.
 
@@ -463,6 +470,58 @@ sequenceDiagram
 
 ---
 
+## Matrix
+
+*Optional — off unless `AMPHORA_MATRIX_SERVER_NAME` is set.* The stack runs a Matrix
+homeserver of its own, `amphora-matrix` ([Continuwuity](https://continuwuity.org), Conduit's
+maintained fork), with federation off and two accounts on it: yours and the bot's. You talk to
+it from [Element X](https://element.io/app) on your phone, over [Tailscale](https://tailscale.com),
+and nothing leaves the house. Each profile gets a room, and each new message in a room starts a
+thread that is a session of its own — topics stay apart, which one rolling Signal chat cannot
+do. [MATRIX.md](MATRIX.md) has the reasoning.
+
+Before you start: Tailscale on the Mac and the phone, in one tailnet, with **HTTPS
+certificates** switched on in its admin console. The server's name is the Mac's Tailscale
+HTTPS name (`tailscale status` shows it), and it is **permanent**; it is also published in
+certificate-transparency logs, so give the Mac a machine name that says nothing.
+
+```sh
+$EDITOR etc/amphora.local                 # the Matrix block of the example
+./bin/amphoractl up                       # pulls the server; it waits for init
+./bin/amphoractl matrix init              # your account (asks a password, 20+ chars), the bot's,
+                                          # then registration closes
+./bin/amphoractl matrix rooms main=GLM    # a room per profile, you invited; applies with
+                                          # a config push
+tailscale serve --bg --https=443 http://127.0.0.1:8008
+./bin/amphoractl doctor
+```
+
+Then sign in to Element X with `https://<the server name>` as the server, your localpart and
+the password `matrix init` asked for. Accept the invitations: **GLM** goes to the default profile,
+**Claude** and **Codex** to theirs. Rename them as you like.
+
+- **Threads are sessions.** A new top-level message is a new session; reply in its thread to
+  continue it. A room route covers every thread in it, so a thread stays with the room's
+  profile. There is no switching profile inside a room.
+- **Use the rooms `matrix rooms` made.** They are unencrypted, which is what lets the bot read
+  them; a chat you start yourself in Element X is encrypted, and the bot cannot read it.
+  `doctor` checks each listed room is unencrypted, invite-only and holds just the two of you.
+- **Profiles reached by Matrix alone** are listed by name in `AMPHORA_PROFILES`, without a
+  Signal group: `AMPHORA_PROFILES="claude codex"`. A new profile needs `up`, then
+  `matrix rooms` for its room.
+- **The bot's token** is a podman secret; `matrix token` replaces it and recreates Hermes.
+- **Files** go the same way as on Signal: through `/mounts/outbox` and `MEDIA:`.
+- **Use a generated password, 20 characters or more.** Every device in the tailnet can try
+  passwords, and the server does not slow that down.
+- **Never turn on Tailscale Funnel for this port.** It would put that login on the internet;
+  `doctor` fails if it is on.
+- **To switch Matrix off,** unset `AMPHORA_MATRIX_SERVER_NAME` and run `config push`, which also
+  removes the server's container. Its volume stays until `matrix reset local`, which needs the
+  setting back.
+- **The Mac must be awake** for the phone to reach it, as for everything else here.
+
+---
+
 ## AI-watch feeds
 
 *Optional — off unless `etc/feeds.csv` has an active line.* `amphora-feeds` fetches a list of
@@ -504,8 +563,8 @@ Everything the agent has learned lives in podman volumes inside the VM, and
 ```
 
 A snapshot stops Hermes for a few seconds, so its SQLite state is copied whole rather than
-torn. It covers `hermes-data` and, with Signal, `amphora-signal-data`; the other volumes
-rebuild themselves. Caches are left out (about 55 MB instead of 1.8 GB), so a restored agent
+torn. It covers `hermes-data` and, with Signal, `amphora-signal-data`, and with Matrix,
+`amphora-matrix-data` (its server is stopped too); the other volumes rebuild themselves. Caches are left out (about 55 MB instead of 1.8 GB), so a restored agent
 re-downloads its tooling on first use. Subscription sign-ins and Claude Code are left out too:
 after a restore, `up` reinstalls Claude Code and `profiles login codex` signs Codex in again.
 `doctor` warns when the newest snapshot is over a week old.
@@ -646,6 +705,8 @@ the new one has proved itself.
 | Search returns nothing | A `403` in `logs searxng` means `json` is missing from `search.formats`. |
 | The agent's projects look empty | The machine does not share the folder (`shares`), or the sandbox is stale (`reset-sandbox`). |
 | Signal is alive but ignores someone | Their UUID is missing from `AMPHORA_SIGNAL_ALLOWED`; look for `Unauthorized user` in `logs hermes`. |
+| Element X cannot find the server | `tailscale serve status` should show `https://<server name>` → `127.0.0.1:8008`, with HTTPS on in the tailnet. |
+| The bot ignores a Matrix room | The room is encrypted (one you made yourself), or not in `AMPHORA_MATRIX_ROOMS`; `doctor` names which. |
 | Files the agent wrote have the wrong owner | The sandbox image was built for other ids: `build-sandbox`. |
 
 ---
@@ -664,6 +725,7 @@ connects the pieces, limits what they can reach and keeps them backed up.
  │   SearXNG       private web search                 │
  │   Signal        optional, through signal-cli       │
  │   Email         optional, through a small relay    │
+ │   Matrix        optional, through Continuwuity     │
  │   Volumes       what the agent remembers           │
  │                                                    │
  └────────────────────────────────────────────────────┘
@@ -676,7 +738,7 @@ connects the pieces, limits what they can reach and keeps them backed up.
 | | |
 |---|---|
 | [THREAT-MODEL.md](THREAT-MODEL.md) | what is protected, from whom, and what risk remains |
-| [SIGNAL.md](SIGNAL.md) · [EMAIL.md](EMAIL.md) · [FEEDS.md](FEEDS.md) | why each channel is shaped as it is |
+| [SIGNAL.md](SIGNAL.md) · [EMAIL.md](EMAIL.md) · [MATRIX.md](MATRIX.md) · [FEEDS.md](FEEDS.md) | why each channel is shaped as it is |
 | [etc/profiles/](etc/profiles/README.md) | profiles: Claude and Codex on their own models and subscriptions |
 | [tools/obsidian-kanban/](tools/obsidian-kanban/README.md) | an optional task board shared with the agent, kept in [Obsidian](https://obsidian.md) |
 | [tools/research-review/](tools/research-review/RESEARCH-STANDARD.md) | the standard the agent's research is checked against |

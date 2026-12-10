@@ -130,7 +130,8 @@ HOST_GID="${AMPHORA_GID:-$(id -g)}"
 IMG_SEARX="${AMPHORA_SEARXNG_IMAGE:-docker.io/searxng/searxng:latest}"
 
 BIND_ADDR="${AMPHORA_BIND_ADDR:-127.0.0.1}"
-# The dashboard is the only published port. The gateway API (8642) is deliberately
+# The dashboard is the only port published here; the Matrix homeserver's, when it is on, is
+# published by lib/matrix.sh, always to 127.0.0.1. The gateway API (8642) is deliberately
 # not published; see "Gateway API" in README.md before adding it back.
 PORT_DASH="9119"
 

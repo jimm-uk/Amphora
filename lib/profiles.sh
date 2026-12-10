@@ -1,8 +1,9 @@
 # shellcheck shell=bash
 # Hermes profiles served by the one gateway (etc/profiles/README.md): each a personality on its own
-# model, reached through a Signal group of its own. Sourced by bin/amphoractl, never run
-# on its own; after settings.sh and signal.sh, because it extends DATA_SHARED at load time
-# and checks its groups against AMPHORA_SIGNAL_GROUPS.
+# model, reached through a Signal group of its own, a Matrix room of its own, or both.
+# Sourced by bin/amphoractl, never run on its own; after settings.sh, signal.sh and
+# matrix.sh, because it extends DATA_SHARED at load time and checks its groups against
+# AMPHORA_SIGNAL_GROUPS.
 #
 # Off unless AMPHORA_PROFILES is set, with the Signal and email shape: unset, nothing here
 # adds a mount, a secret, a config key or a container argument, and the stack is the one
@@ -19,10 +20,12 @@
 #     at /run/secrets. A profile served by a multiplexing gateway never sees the process
 #     environment (agent/secret_scope.py), and a key in its .env would sit in plain text
 #     in hermes-data and in every snapshot;
-#   - a route sending one Signal group to it, generated into the default profile's config
-#     between the profiles markers. Direct messages and all email stay on the default.
+#   - a route sending one Signal group to it, and one for its Matrix room
+#     (AMPHORA_MATRIX_ROOMS), generated into the default profile's config between the
+#     profiles markers. A room route covers every thread in the room. Direct messages, all
+#     email and the main room stay on the default.
 
-PROFILES="${AMPHORA_PROFILES:-}"     # space-separated name=<signal group id>
+PROFILES="${AMPHORA_PROFILES:-}"     # space-separated name=<signal group id>, or name alone
 PROFILES_DIR="$STACK_DIR/etc/profiles"
 PROFILE_MARK_BEGIN="# >>> amphoractl:profiles"
 PROFILE_MARK_END="# <<< amphoractl:profiles"
@@ -122,11 +125,13 @@ profile_names() {
   for e in $PROFILES; do printf '%s\n' "${e%%=*}"; done
 }
 
-# The bare group id for a profile; group:<id> is accepted in the setting too.
+# The bare group id for a profile; group:<id> is accepted in the setting too. 1 for a
+# profile listed without one, which Matrix alone reaches.
 profile_group() {
   local e g
   for e in $PROFILES; do
     [ "${e%%=*}" = "$1" ] || continue
+    case "$e" in *=*) ;; *) return 1 ;; esac
     g="${e#*=}"
     printf '%s' "${g#group:}"
     return 0
@@ -307,8 +312,8 @@ profile_missing() {
 profiles_check() {
   profiles_enabled || return 0
   local bad=0 e n g f k seen_n=" " seen_g=" "
-  if ! signal_enabled; then
-    c_red "  profiles: AMPHORA_PROFILES needs Signal — each profile is reached through a Signal group"
+  if ! signal_enabled && ! matrix_enabled; then
+    c_red "  profiles: AMPHORA_PROFILES needs Signal or Matrix — a profile is reached through a Signal group or a Matrix room"
     return 1
   fi
   if ! grep -qF "$PROFILE_MARK_BEGIN" "$STACK_DIR/etc/config.yaml" \
@@ -317,27 +322,41 @@ profiles_check() {
     bad=1
   fi
   for e in $PROFILES; do
+    # Not a `*=` pattern: a base64 group id ends in = itself.
     case "$e" in
-      *=?*) ;;
-      *) c_red "  profiles: '$e' in AMPHORA_PROFILES is not name=<group id>"; bad=1; continue ;;
+      *=*) if [ -z "${e#*=}" ]; then
+             c_red "  profiles: '$e' in AMPHORA_PROFILES is not name=<group id>, or the name alone"; bad=1; continue
+           fi ;;
     esac
-    n="${e%%=*}"; g="${e#*=}"; g="${g#group:}"
+    n="${e%%=*}"
     if ! profile_name_ok "$n"; then
       c_red "  profiles: '$n' is not a usable name (a-z, 0-9, _ and -, first a letter or digit; not $PROFILE_RESERVED)"
       bad=1; continue
     fi
     case "$seen_n" in *" $n "*) c_red "  profiles: '$n' is listed twice"; bad=1 ;; esac
     seen_n="$seen_n$n "
-    # Base64 as signal-cli prints it. Anything else could not be a group, and the id is
-    # written into config.yaml inside double quotes.
-    case "$g" in
-      ''|*[!A-Za-z0-9+/=_-]*) c_red "  profiles: $n — '$g' is not a Signal group id"; bad=1; continue ;;
-    esac
-    case "$seen_g" in *" $g "*) c_red "  profiles: two profiles share one group — a route can name only one"; bad=1 ;; esac
-    seen_g="$seen_g$g "
-    case ",$SIGNAL_GROUPS," in
-      *",$g,"*) ;;
-      *) c_red "  profiles: $n's group is not in AMPHORA_SIGNAL_GROUPS — the adapter would drop its messages before routing"; bad=1 ;;
+    case "$e" in
+      *=*)
+        g="${e#*=}"; g="${g#group:}"
+        if ! signal_enabled; then
+          c_red "  profiles: $n names a Signal group, and Signal is off"; bad=1
+        fi
+        # Base64 as signal-cli prints it. Anything else could not be a group, and the id is
+        # written into config.yaml inside double quotes.
+        case "$g" in
+          ''|*[!A-Za-z0-9+/=_-]*) c_red "  profiles: $n — '$g' is not a Signal group id"; bad=1; continue ;;
+        esac
+        case "$seen_g" in *" $g "*) c_red "  profiles: two profiles share one group — a route can name only one"; bad=1 ;; esac
+        seen_g="$seen_g$g "
+        case ",$SIGNAL_GROUPS," in
+          *",$g,"*) ;;
+          *) c_red "  profiles: $n's group is not in AMPHORA_SIGNAL_GROUPS — the adapter would drop its messages before routing"; bad=1 ;;
+        esac ;;
+      *)
+        # Listed without a group: only a Matrix room can reach it.
+        if ! matrix_enabled; then
+          c_red "  profiles: $n has no Signal group and Matrix is off — nothing would reach it"; bad=1
+        fi ;;
     esac
     f="$PROFILES_DIR/$n/config.yaml"
     if [ ! -f "$f" ]; then
@@ -396,16 +415,31 @@ profile_secret_args() {
 # owns. Top-level keys, which win over the same keys under gateway: (gateway/config_loader.py).
 profiles_block() {
   profiles_enabled || return 0
-  local n
-  printf '# GENERATED by `amphoractl config push` from AMPHORA_PROFILES — edits are discarded.\n'
+  local n g r routes=""
+  printf '# GENERATED by `amphoractl config push` from AMPHORA_PROFILES and AMPHORA_MATRIX_ROOMS — edits are discarded.\n'
   printf 'multiplex_profiles: true\n'
-  # A profile that is off has no route: its group's messages go to the default profile.
-  if [ -z "$(profile_ready_names)" ]; then printf 'profile_routes: []\n'; return 0; fi
-  printf 'profile_routes:\n'
+  # A profile that is off has no route: its group's and its room's messages go to the
+  # default profile. A Matrix room route matches the room and, through parent_chat_id,
+  # every thread in it (gateway/profile_routing.py), which is how a topic stays with the
+  # profile whose room it was started in.
   for n in $(profile_ready_names); do
-    printf '  - name: %s\n    platform: signal\n    chat_id: "group:%s"\n    profile: %s\n' \
-      "$n" "$(profile_group "$n")" "$n"
+    if g="$(profile_group "$n")"; then
+      routes="$routes  - name: $n
+    platform: signal
+    chat_id: \"group:$g\"
+    profile: $n
+"
+    fi
+    if matrix_ready && r="$(matrix_room "$n")"; then
+      routes="$routes  - name: $n-matrix
+    platform: matrix
+    chat_id: \"$r\"
+    profile: $n
+"
+    fi
   done
+  if [ -z "$routes" ]; then printf 'profile_routes: []\n'; return 0; fi
+  printf 'profile_routes:\n%s' "$routes"
 }
 
 # The helper Hermes runs to read a profile's keys (agent/secret_sources/command.py): it
@@ -785,17 +819,28 @@ profiles_doctor() {
     esac
   done
   live="$(podman exec "$C_HERMES" cat "$DATA_ROOT/config.yaml" </dev/null 2>/dev/null | tr -d '\r' || true)"
-  if ! printf '%s\n' "$live" | grep -q '^multiplex_profiles:[[:space:]]*true'; then
+  # A here-string, not a pipe: no writer to die of SIGPIPE when grep stops at its match.
+  if ! grep -q '^multiplex_profiles:[[:space:]]*true' <<<"$live"; then
     c_red "  the default config does not set multiplex_profiles: true — amphoractl config push"; bad=1
   fi
   for n in $(profile_names); do
     if ! profile_ready "$n"; then
-      c_ylw "  $n — off: no $(profile_missing "$n") (amphoractl secrets set profiles); its group goes to the default"
+      c_ylw "  $n — off: no $(profile_missing "$n") (amphoractl secrets set profiles); its group and room go to the default"
       continue
     fi
-    g="$(profile_group "$n")"
-    if ! printf '%s\n' "$live" | grep -qF "chat_id: \"group:$g\""; then
-      c_red "  $n — no route in the default config — amphoractl config push"; bad=1
+    # case, not | grep -q: under pipefail a match kills printf with SIGPIPE and reads as
+    # a miss (CLAUDE.md).
+    if g="$(profile_group "$n")"; then
+      case "$live" in
+        *"chat_id: \"group:$g\""*) ;;
+        *) c_red "  $n — no Signal route in the default config — amphoractl config push"; bad=1 ;;
+      esac
+    fi
+    if matrix_ready && g="$(matrix_room "$n")"; then
+      case "$live" in
+        *"chat_id: \"$g\""*) ;;
+        *) c_red "  $n — no Matrix route in the default config — amphoractl config push"; bad=1 ;;
+      esac
     fi
     case " $disk " in
       *" $n "*) ;;
@@ -813,7 +858,8 @@ profiles_doctor() {
     if printf '%s\n' "$plive" | awk '/^[^[:space:]#]/ { top = $1 } top == "platforms:" && /enabled:/ { f = 1 } END { exit !f }'; then
       c_red "  $n — its config sets a platform's enabled: a second bot, or one switched off"; bad=1
     fi
-    if printf '%s\n' "$plive" | grep -Eq '^[[:space:]]*-?[[:space:]]*(api_key|key_cmd|token)[[:space:]]*:'; then
+    # A here-string, as above: piped, a long config with a match read as having none.
+    if grep -Eq '^[[:space:]]*-?[[:space:]]*(api_key|key_cmd|token)[[:space:]]*:' <<<"$plive"; then
       c_red "  $n — its live config holds a credential, so every snapshot does"; bad=1
     fi
     # Key names only; values are never read out.

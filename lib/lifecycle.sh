@@ -14,6 +14,14 @@ cmd_secrets() {
       podman secret rm "$SECRET_EMAIL" 2>/dev/null || true
       # The same for the profiles' keys, configured now or not.
       for name in $(profile_secret_candidates); do podman secret rm "$name" 2>/dev/null || true; done
+      # Matrix's belong to its volume: the token and the bot's password are only any use
+      # with the database that issued them, and without the password a kept database has
+      # no way to give Hermes a token again.
+      if podman volume exists "$VOL_MATRIX" 2>/dev/null; then
+        c_ylw "kept the Matrix secrets: $VOL_MATRIX still exists (amphoractl matrix reset local removes both)"
+      else
+        podman secret rm "$SECRET_MATRIX_TOKEN" "$SECRET_MATRIX_BOTPW" "$SECRET_MATRIX_REG" 2>/dev/null || true
+      fi
       c_grn "secrets removed" ;;
     set)
       if [ "${2:-}" = "email" ]; then email_secret_set; return 0; fi
@@ -55,6 +63,7 @@ ensure_infra() {
     signal_networks
     signal_ensure_volume
   fi
+  if matrix_ready; then matrix_networks; fi
 }
 
 # A subpath has to exist when the mount is made, and on a fresh volume Hermes has not
@@ -318,7 +327,9 @@ start_hermes() {
   bind_source_check "$OUTBOX_HOST" "the outbox (AMPHORA_OUTBOX)" || return 1
   email_check || die "fix the email settings in etc/amphora.local (see etc/amphora.local.example)"
   signal_check || die "fix the Signal settings in etc/amphora.local (see etc/amphora.local.example)"
+  matrix_check || die "fix the Matrix settings in etc/amphora.local (see etc/amphora.local.example)"
   profiles_ready || die "fix AMPHORA_PROFILES or etc/profiles/ (see etc/profiles/README.md)"
+  if matrix_ready; then matrix_networks; fi
   podman rm -f "$C_HERMES" >/dev/null 2>&1 || true
   # shellcheck disable=SC2046
   podman run -d \
@@ -343,6 +354,7 @@ start_hermes() {
     $(secret_args) \
     $(signal_args) \
     $(email_args) \
+    $(matrix_args) \
     $(profile_secret_args) \
     $(directsdk_args) \
     "$IMG_HERMES" gateway run >/dev/null
@@ -449,6 +461,7 @@ cmd_up() {
   need_podman
   require_secrets
   signal_check || die "fix the Signal settings in etc/amphora.local"
+  matrix_check || die "fix the Matrix settings in etc/amphora.local"
   profiles_ready || die "fix AMPHORA_PROFILES or etc/profiles/ (see etc/profiles/README.md)"
   ensure_hermes_image
   ensure_infra
@@ -477,6 +490,17 @@ cmd_up() {
     build_mail
   fi
   start_mail
+  if matrix_enabled; then
+    if matrix_ready; then
+      echo "starting the Matrix homeserver"
+      start_matrix
+      if matrix_py - wait </dev/null; then c_grn "  homeserver answering"
+      else c_ylw "  homeserver not answering yet — amphoractl logs matrix"; fi
+    else
+      c_ylw "matrix: no accounts yet — amphoractl matrix init, then matrix rooms"
+    fi
+  fi
+  retire_matrix || true
   # The fetcher is optional and nothing else depends on it, so its failures cost the
   # digest and never the agent: a list that does not parse once stopped `up` here, with
   # Hermes and SearXNG still to start. The subshell is what contains the `die`s; a
@@ -499,6 +523,7 @@ cmd_up() {
   info "chat       amphoractl chat"
   if signal_enabled; then info "signal     amphoractl signal status"; fi
   if email_enabled; then info "email      $EMAIL_ACCOUNT — amphoractl doctor"; fi
+  if matrix_enabled; then info "matrix     https://$MATRIX_SERVER through tailscale serve — amphoractl matrix status"; fi
   if [ "$feeds_ok" = 0 ]; then c_ylw "feeds      NOT started — see the error above, then: amphoractl feeds push"; fi
 }
 
@@ -507,6 +532,7 @@ cmd_down() {
   podman rm -f "$C_HERMES" >/dev/null 2>&1 || true
   podman rm -f "$C_SEARX"  >/dev/null 2>&1 || true
   remove_signal
+  remove_matrix || true
   podman rm -f "$C_MAIL"   >/dev/null 2>&1 || true
   podman rm -f "$C_FEEDS"  >/dev/null 2>&1 || true
   podman rm -f "$C_DIND"   >/dev/null 2>&1 || true
@@ -523,15 +549,17 @@ cmd_config_push() {
   push_config
   email_check || die "fix the email settings in etc/amphora.local"
   signal_check || die "fix the Signal settings in etc/amphora.local"
+  matrix_check || die "fix the Matrix settings in etc/amphora.local"
   start_mail
   refresh_signal
   start_hermes
+  retire_matrix || true
   if check_engine_link; then c_grn "recreated"; else c_ylw "recreated, engine link down"; fi
 }
 
 cmd_status() {
   need_podman
-  podman ps --filter "name=^${C_HERMES}$" --filter "name=^${C_DIND}$" --filter "name=^${C_SEARX}$" --filter "name=^${C_SIGNAL}$" --filter "name=^${C_SIGRELAY}$" --filter "name=^${C_MAIL}$" --filter "name=^${C_FEEDS}$" \
+  podman ps --filter "name=^${C_HERMES}$" --filter "name=^${C_DIND}$" --filter "name=^${C_SEARX}$" --filter "name=^${C_SIGNAL}$" --filter "name=^${C_SIGRELAY}$" --filter "name=^${C_MAIL}$" --filter "name=^${C_MATRIX}$" --filter "name=^${C_FEEDS}$" \
     --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'
   if running "$C_DIND"; then
     echo
@@ -549,9 +577,10 @@ cmd_logs() {
     signal)  signal_logs ;;
     signal-relay) podman logs -f "$C_SIGRELAY" ;;
     mail)    podman logs -f "$C_MAIL" ;;
+    matrix)  podman logs -f "$C_MATRIX" ;;
     feeds)   podman logs -f "$C_FEEDS" ;;
     agent)   podman exec -it "$C_HERMES" hermes logs --follow ;;
-    *) die "usage: amphoractl logs [hermes|dind|searxng|signal|signal-relay|mail|feeds|agent]" ;;
+    *) die "usage: amphoractl logs [hermes|dind|searxng|signal|signal-relay|mail|matrix|feeds|agent]" ;;
   esac
 }
 
@@ -806,9 +835,17 @@ cmd_nuke() {
     read -r -p "Delete it as well? [y/N] " sa
     if [ "$sa" = "y" ]; then podman volume rm -f "$VOL_SIGNAL" >/dev/null 2>&1 || true; fi
   fi
+  # The same for Matrix: up does not rebuild accounts, rooms or their history.
+  if podman volume exists "$VOL_MATRIX" 2>/dev/null; then
+    c_ylw "$VOL_MATRIX holds the Matrix accounts, rooms and their history."
+    info "Without it the server starts empty: matrix init again, and new rooms."
+    read -r -p "Delete it as well? [y/N] " sa
+    if [ "$sa" = "y" ]; then podman volume rm -f "$VOL_MATRIX" >/dev/null 2>&1 || true; fi
+  fi
   podman network rm -f "$NET_SIGNAL" >/dev/null 2>&1 || true
   podman network rm -f "$NET_SIGNALD" >/dev/null 2>&1 || true
   podman network rm -f "$NET_MAIL" >/dev/null 2>&1 || true
+  podman network rm -f "$NET_MATRIX" >/dev/null 2>&1 || true
   podman network rm -f "$NET_FEEDS" >/dev/null 2>&1 || true
   podman secret rm searxng_secret >/dev/null 2>&1 || true
   podman network rm -f "$NET" >/dev/null 2>&1 || true

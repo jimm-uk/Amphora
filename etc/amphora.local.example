@@ -79,7 +79,8 @@
 # tools/obsidian-kanban uses it.
 #AMPHORA_LOG_DIR="$HOME/Library/Logs/amphora"
 
-# Address the dashboard (port 9119, the only published port) is bound to on the Mac.
+# Address the dashboard (port 9119) is bound to on the Mac. The Matrix homeserver's port,
+# when Matrix is on, is always 127.0.0.1 and not affected by this.
 #AMPHORA_BIND_ADDR=127.0.0.1
 
 # The zone cron schedules are read in (an IANA name). Defaults to this Mac's own zone at
@@ -117,7 +118,8 @@
 # ~55 MB. Everything here is refetched by the agent on demand, which is why a restore
 # needs network on first use. Drop ./bin from the list if you want a restore that can
 # bootstrap offline. These apply to hermes-data only — amphora-signal-data is copied whole,
-# because ./.local/share there is the Signal account's identity keys.
+# because ./.local/share there is the Signal account's identity keys, and so is
+# amphora-matrix-data.
 #AMPHORA_BACKUP_EXCLUDE="./home/.cache ./home/.npm ./.cache ./lazy-packages ./.local/share ./.cua-driver/packages ./bin ./skills/.hub/index-cache ./cache/web"
 
 # Signal. Leave AMPHORA_SIGNAL_ACCOUNT unset and the Signal container, volume and network
@@ -144,12 +146,14 @@
 # Profiles: further personalities, each on its own model, served by the same gateway.
 # name=<group id> pairs, space-separated; each group must also be in AMPHORA_SIGNAL_GROUPS.
 # A message in that group goes to the profile; direct messages and email stay on the
-# default. Each name needs etc/profiles/<name>/config.yaml (etc/profiles/README.md), and
+# default. With Matrix on, a name alone (no =<group id>) is a profile reached only by its
+# Matrix room (AMPHORA_MATRIX_ROOMS, below); a name with a group has both. Each name needs etc/profiles/<name>/config.yaml (etc/profiles/README.md), and
 # its keys are podman secrets (amphoractl secrets set profiles: the Claude profile's is
 # the token `claude setup-token` prints), or for a sign-in provider a login (amphoractl
 # profiles login <name>). A profile without its key is off. A new profile needs `up`,
 # not just `config push`, because dind has to share its folders. Unset: no profiles.
 #AMPHORA_PROFILES="claude=aBcD...= codex=eFgH...="
+#AMPHORA_PROFILES="claude codex"
 
 # Where cron jobs and proactive messages are delivered. Usually your own number; it must be
 # on AMPHORA_SIGNAL_ALLOWED, or be group:<id> for a listed group.
@@ -159,6 +163,37 @@
 # ...signal-cli-jre if the native build misbehaves during registration. Never an older
 # version than the daemon has run: it refuses the migrated account database.
 #AMPHORA_SIGNAL_IMAGE=registry.gitlab.com/packaging/signal-cli/signal-cli-jre:v0-14-10-1
+
+# Matrix. Leave AMPHORA_MATRIX_SERVER_NAME unset and the homeserver container, volume and
+# network are never created — the stack behaves exactly as it does without Matrix.
+#
+# A homeserver of the stack's own (Continuwuity), federation off, with two accounts: yours
+# and the bot's. Element X on the phone reaches it over Tailscale; see the Matrix section of
+# README.md and MATRIX.md. The server name is this Mac's Tailscale HTTPS name, and it is
+# PERMANENT: changing it means `amphoractl matrix reset local` and starting over. It is also
+# published in certificate-transparency logs, so pick a machine name that says nothing.
+#AMPHORA_MATRIX_SERVER_NAME="mac.tailnet-0000.ts.net"
+
+# Your account's localpart (@you:<server name>), and the bot's. You are the only person the
+# bot answers; `amphoractl matrix init` creates both and closes registration.
+#AMPHORA_MATRIX_USER="you"
+#AMPHORA_MATRIX_BOT="hermes"
+
+# One room per profile, main being the default profile; written by `amphoractl matrix
+# rooms`, which makes them unencrypted with you invited. Each new message in a room starts
+# a thread, and each thread is a session of its own with that room's profile.
+#AMPHORA_MATRIX_ROOMS="main=!aBcD... claude=!eFgH... codex=!iJkL..."
+
+# The port on 127.0.0.1 that `tailscale serve` forwards to. Never published anywhere else.
+#AMPHORA_MATRIX_PORT=8008
+
+# The server's fixed SELinux level, for the reason Hermes has one (AMPHORA_HERMES_MCS_LEVEL);
+# must differ from Hermes'.
+#AMPHORA_MATRIX_MCS_LEVEL=s0:c233,c618
+
+# Pinned by digest in lib/matrix.sh. Never an older version than the server has run: each
+# release migrates its database, and an older one refuses it.
+#AMPHORA_MATRIX_IMAGE=forgejo.ellis.link/continuwuation/continuwuity:v26.11.1
 
 # Email. Leave AMPHORA_EMAIL_ADDRESS unset and nothing email-related reaches Hermes. The
 # agent gets a mailbox of its own — never a personal one, since IMAP credentials read the

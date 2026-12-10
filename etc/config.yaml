@@ -84,7 +84,8 @@ plugins:
         max_concurrent: 2
 
 # Profiles (etc/profiles/README.md): with AMPHORA_PROFILES set, `config push` writes
-# multiplex_profiles: true and one Signal-group route per profile between these markers.
+# multiplex_profiles: true and a route per profile for its Signal group and its Matrix
+# room between these markers.
 # Empty otherwise. Each profile's own config is this file with its model blocks replaced
 # from etc/profiles/<name>/config.yaml.
 # >>> amphoractl:profiles
@@ -92,11 +93,16 @@ plugins:
 
 # No shutdown/restart notices on the messaging platforms. Behaviour only:
 # the adapters are enabled by environment, and an `enabled:` key here would override it.
+# Matrix also answers, after a restart, what arrived in the last hour while the gateway
+# was down (adapter_catch_up.py; read from the block, as `extra`). Inert without Matrix.
 platforms:
   signal:
     gateway_restart_notification: false
   email:
     gateway_restart_notification: false
+  matrix:
+    gateway_restart_notification: false
+    catch_up_window_seconds: 3600
 
 # ------------------------------------------------------------- terminal ----
 terminal:
