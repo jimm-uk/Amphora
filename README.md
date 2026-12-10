@@ -19,7 +19,7 @@ its upkeep.
 | | Pros | Cons |
 |---|---|---|
 | **Amphora** | Always on, with memory and scheduled jobs | More to set up and maintain |
-| | Signal and email recipients enforced outside the agent | The agent's shell has open internet access |
+| | Signal and email recipients enforced outside the agent | The agent's shell has open internet access (but no route to the Mac's local services, the home network or the tailnet) |
 | | API key and Hermes' state kept apart from the command sandbox (skills and caches are shared read-only) | Projects share one sandbox and VM |
 | | Backups, rollback and live checks with `doctor` | An escape could reach Hermes' data and the shared Mac folders |
 | **sbx** | A microVM and Docker engine for each sandbox | No documented messaging or scheduling |
@@ -627,8 +627,9 @@ the new one has proved itself.
   `/mounts`.
 - **The gateway API (8642) is off on purpose.** Turning it on takes an `API_SERVER_KEY` podman
   secret, `API_SERVER_HOST=0.0.0.0` and a loopback publish in `start_hermes()` — and that
-  host setting puts the API on `amphora-net`, within the sandbox's reach, so the key would be
-  all that stands between the agent and a gateway that speaks for you.
+  host setting puts the API on `amphora-net`, where only dind's egress filter keeps the sandbox
+  from it, so the key and that filter would be all that stands between the agent and a
+  gateway that speaks for you.
 - **Disk.** The inner engine keeps its own image store; budget a few GB for it.
 
 ---

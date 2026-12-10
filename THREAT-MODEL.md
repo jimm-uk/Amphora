@@ -23,7 +23,7 @@ Assumed, and outside this model:
 
 ## The central assumption: the agent is untrusted
 
-The agent has terminal access, network access and a model that reads text written by
+The agent has terminal access, internet access and a model that reads text written by
 other people: web pages, email, feeds, documents. Any of that text can carry instructions.
 The design therefore treats the agent and its sandbox as the most likely thing to be
 compromised. The aim is that a compromised agent can do no more than the agent was
@@ -74,6 +74,11 @@ The boundaries the design relies on, from the outside in:
 3. **Sandbox ↔ everything else on the VM: networks.** Sandbox traffic leaves through
    dind's interface on `amphora-net`, so anything on `amphora-net` is reachable by IP. The
    Signal daemon and the mail relay therefore sit on networks dind has no interface on.
+   Beyond the VM's networks, podman forwards the host gateway (192.168.127.254) to the
+   Mac's own `127.0.0.1`, and the Mac routes to the home network and the tailnet. dind's
+   egress filter drops the sandbox's traffic to every private, CGNAT, link-local and
+   loopback range where it leaves dind, and what it addresses to dind itself, so the
+   sandbox has the internet and nothing local.
 4. **Agent ↔ files: mounts and the write gate.** The agent sees `/projects` and `/mounts`
    and nothing else of the Mac. The file tools write only under
    `HERMES_WRITE_SAFE_ROOT`. The terminal tool can write anywhere in the sandbox, but the
@@ -91,7 +96,7 @@ The boundaries the design relies on, from the outside in:
 |---|---|---|
 | **Prompt injector** | Writes text the agent will read | Web pages, inbound email, feeds, documents in mounts, a message from an allowlisted account that has itself been compromised |
 | **Stranger** | Can message the Signal number or email the mailbox | The gateway's inbound path |
-| **Compromised agent** | Arbitrary commands in the sandbox, as the Mac's uid, with network | Everything the sandbox can reach |
+| **Compromised agent** | Arbitrary commands in the sandbox, as the Mac's uid, with the internet but no local addresses | Everything the sandbox can reach |
 | **Container escape** | Code execution in a container beyond the sandbox | dind, hermes, signal-cli, the mail relay, the feed fetcher |
 | **Network observer** | Sees traffic between the Mac and the internet | TLS everywhere outbound. The relay verifies STARTTLS |
 | **Model provider** | Sees every prompt | By construction |
@@ -123,14 +128,15 @@ The boundaries the design relies on, from the outside in:
 | Reads the notes vault | Only `<vault>/Kanban` is bound, plus any vault folder the person adds with `mount add`. A note's checklist reaches the board only if the person tags the note `_TODO`, at note granularity | Tagging and mounting are the person's decisions |
 | Gains root | No sudo or setuid in the image. The uid is baked in at build time | Image build |
 | Runs code in the Hermes container, beside the secrets and the engine's certs | Toolsets that execute there (`browser`, `connections`, `catalog`, `computer_use`) are disabled. A Hermes release can add another | `doctor` (live config; scripts, hooks, plugins and MCP servers) |
-| Reaches the Docker engine | Hermes holds the dind client certs, the sandbox does not | Construction |
-| Exfiltrates over the network | **Not prevented.** See residual risk | — |
+| Reaches services on the Mac's loopback, the VM, the home network or the tailnet | dind's egress filter (`DIND_EGRESS_SH`) drops the sandbox's traffic to private, CGNAT, link-local and loopback ranges; DNS to dind's resolver is the one exception, and IPv6 is dropped whole. Before 2026-12-09 the sandbox reached all of these, the Mac's loopback through podman's host gateway | `doctor` (compares every loaded rule with the installed ones; tries the host gateway from each running sandbox, with dind and the internet as controls) |
+| Reaches the Docker engine | dind drops what the sandbox sends to its own addresses, the engine's TLS port included; behind that, Hermes holds the dind client certs and the sandbox does not | `doctor` (compares the rules; tries the port from each running sandbox) |
+| Exfiltrates over the internet | **Not prevented.** See residual risk | — |
 
 ### Containers and the VM
 
 | Threat | Control | Checked by |
 |---|---|---|
-| A sandbox escape reaches the Mac | Only the shared folders, which the design narrows to what the stack binds | `doctor` (fails on unshared binds, warns on a share containing home, the checkout or the snapshots) |
+| A sandbox escape reaches the Mac | Only the shared folders, which the design narrows to what the stack binds. The egress filter does not survive an escape: from dind or the VM, the Mac's loopback services, the home network and the tailnet are reachable again | `doctor` (fails on unshared binds, warns on a share containing home, the checkout or the snapshots) |
 | Another container reads Hermes' files | SELinux enforcing in the VM. Hermes runs at a pinned MCS level | `doctor` (ProcessLabel, unreadable files) |
 | Something on the Mac drives Amphora's engine by accident | Named connection only. `doctor` fails while `docker.sock` or `DOCKER_HOST` leads to podman | `doctor` |
 | A container's environment goes stale | Every change recreates. `doctor` compares the running environment with what the settings would give now | `doctor` |
@@ -149,8 +155,8 @@ The boundaries the design relies on, from the outside in:
 
 | Compromised | Reach | Does not reach |
 |---|---|---|
-| **Agent sandbox** | Everything under `/projects` and `/mounts`, read and write as mounted. The network. Text that Hermes sends to allowlisted recipients | Credentials, the Signal daemon, the relay, the engine, the Mac outside the mounts, vault folders that are not mounted |
-| **amphora-dind** | Root in the VM: every container, every volume (Hermes state, Signal keys), and the shared folders as the Mac user | The Mac outside its shares, the checkout, `amphora.local`, the snapshots |
+| **Agent sandbox** | Everything under `/projects` and `/mounts`, read and write as mounted. The network. Text that Hermes sends to allowlisted recipients | Credentials, the Signal daemon, the relay, the engine, the Mac outside the mounts (its files and its loopback services), the VM, the home network, the tailnet, vault folders that are not mounted |
+| **amphora-dind** | Root in the VM: every container, every volume (Hermes state, Signal keys), the shared folders as the Mac user, and the network services on the Mac's loopback, the home network and the tailnet (it can remove its own egress filter) | The Mac's files outside its shares, the checkout, `amphora.local`, the snapshots |
 | **hermes** | Every secret, the dind engine (so the same reach as dind, the Signal daemon included), the mailbox directly, around the relay | The same as dind |
 | **amphora-signal-relay** | The Signal daemon, and the outbox read-only. It reads attachments and passes their bytes on | Hermes, the agent, the mailbox |
 | **amphora-signal** | The bot's Signal identity: read its messages, send as it | Hermes, the agent, the mailbox, the outbox (attachments arrive as bytes from the relay) |
@@ -165,8 +171,9 @@ The boundaries the design relies on, from the outside in:
 These are accepted, or not yet addressed. Each one is a reason for care, not a defect
 that has been overlooked.
 
-- **Exfiltration from the sandbox.** The sandbox has network so the agent can work. A
-  hijacked agent can send anything it can read (`/projects` and `/mounts`) to anywhere.
+- **Exfiltration from the sandbox.** The sandbox has the internet so the agent can work. A
+  hijacked agent can send anything it can read (`/projects` and `/mounts`) to anywhere on
+  it. Local addresses are filtered, the internet is not.
   `terminal.docker_network: false` would close this and break most work. Mount less, and
   mount `--ro`, where it matters.
 - **Some tools still act in the Hermes process.** `skill_manage`, `memory`, `text_to_speech`,
@@ -206,8 +213,14 @@ that has been overlooked.
   The relay limits Hermes' *code*, not a compromised Hermes *process*: only a restriction
   at the mail provider would.
 - **The dashboard is guarded by its login alone.** It is published to `127.0.0.1` only,
-  but `hermes` is on `amphora-net`, so the sandbox can reach it by IP. Only the login
-  stands in the way. Any process on the Mac can reach it too.
+  and the sandbox's egress filter keeps the agent from it. Any process on the Mac can
+  reach it, and so can every container on the VM's networks other than the sandbox.
+- **Containers other than the sandbox reach the Mac's loopback.** The egress filter is in
+  dind and covers only the agent's sandboxes. `hermes`, SearXNG, the feed fetcher and the
+  mail relay can each reach whatever listens on the Mac's `127.0.0.1` through podman's host
+  gateway. None runs the agent's code, so this matters only once one of them is
+  compromised, and `hermes` already holds the engine. Services on the Mac's loopback
+  should still require their own authentication.
 - **The model provider sees everything the agent reads.** `provider_routing` with
   `data_collection: deny` excludes hosts that may train on requests. Retention for abuse
   monitoring still applies.
@@ -229,6 +242,8 @@ that has been overlooked.
 
 The model above holds only if the person running it:
 
+- requires authentication of every service they run on the Mac's own `127.0.0.1`: the
+  sandbox is filtered from it, but the stack's other containers are not;
 - creates the machine from `amphoractl shares` and never with podman's default shares;
 - keeps the allowlists to people they trust, and adds only groups whose members are on
   them;

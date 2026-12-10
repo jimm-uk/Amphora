@@ -661,6 +661,72 @@ EOF
     fi
   fi
 
+  # The egress filter (DIND_EGRESS_RULES in lifecycle.sh): without it the sandbox reaches the
+  # Mac's loopback through the host gateway, the VM, the home network and the tailnet.
+  # The loaded rules are compared whole with the ones `up` installs, then tried from every
+  # running sandbox. A timeout alone proves nothing, so each probe has two controls: dind,
+  # which the filter does not cover, must reach the same port, and the sandbox must reach
+  # the internet. Without both the answer is "not verified", never green.
+  if running "$C_DIND"; then
+    echo "sandbox egress"
+    local res hostgw sbgw n_sb sbid sbn r_gw r_tls r_net
+    res="$(podman exec "$C_DIND" sh -c "$DIND_EGRESS_CHECK_SH" </dev/null 2>/dev/null | tr -d '\r' || true)"
+    if [ "$res" = ok ]; then
+      c_grn "  filter in place, every rule as installed"
+    else
+      c_red "  the sandbox may reach the Mac's 127.0.0.1, the VM, the LAN or the engine's port — amphoractl up"
+      printf '%s\n' "${res:-could not read the rules}" | sed 's/^/    /'
+      ok=1
+    fi
+    hostgw="$(podman exec "$C_DIND" sh -c \
+      'h=$(awk "\$2 == \"host.containers.internal\" { print \$1; exit }" /etc/hosts)
+       [ -n "$h" ] || h=$(getent ahostsv4 host.containers.internal | awk "{ print \$1; exit }")
+       echo "$h"' </dev/null 2>/dev/null | tr -d '\r' || true)"
+    # The dashboard's port, which gvproxy forwards to the Mac's 127.0.0.1 while hermes runs.
+    if [ -n "$hostgw" ] && ! podman exec "$C_DIND" nc -z -w 3 "$hostgw" "$PORT_DASH" </dev/null >/dev/null 2>&1; then
+      hostgw=""
+    fi
+    if [ "${#DS_IDS[@]}" -eq 0 ]; then
+      info "no sandbox running — rules read back, not tried from inside"
+    elif [ -z "$hostgw" ]; then
+      c_ylw "  not verified from the sandbox: dind itself does not reach the Mac's port $PORT_DASH, so there is nothing to compare with"
+    fi
+    n_sb=0
+    while [ "$n_sb" -lt "${#DS_IDS[@]}" ]; do
+      sbid="${DS_IDS[$n_sb]}"; sbn="${DS_NAMES[$n_sb]}"; n_sb=$((n_sb + 1))
+      sbgw="$(podman exec "$C_DIND" docker inspect "$sbid" \
+        --format '{{range .NetworkSettings.Networks}}{{println .Gateway}}{{end}}' </dev/null 2>/dev/null \
+        | tr -d '\r' | awk 'NF { print; exit }' || true)"
+      if [ -n "$sbgw" ] && ! podman exec "$C_DIND" nc -z -w 3 "$sbgw" 2376 </dev/null >/dev/null 2>&1; then sbgw=""; fi
+      res="$(podman exec "$C_DIND" docker exec "$sbid" python3 -c "
+import socket, sys
+for t in sys.argv[1:]:
+    h, p = t.rsplit(':', 1)
+    if not h:
+        print('skipped'); continue
+    try:
+        socket.create_connection((h, int(p)), 4).close(); print('open')
+    except socket.timeout:
+        print('timeout')
+    except OSError as e:
+        print(type(e).__name__)" "$hostgw:$PORT_DASH" "$sbgw:2376" openrouter.ai:443 </dev/null 2>/dev/null \
+        | tr -d '\r' | tr '\n' ' ' || true)"
+      r_gw=""; r_tls=""; r_net=""
+      read -r r_gw r_tls r_net <<<"$res" || true
+      if [ "$r_gw" = open ]; then
+        c_red "  $sbn reaches the Mac's 127.0.0.1 through $hostgw"; ok=1
+      fi
+      if [ "$r_tls" = open ]; then
+        c_red "  $sbn reaches the engine's port at $sbgw:2376 (it still needs a client certificate)"; ok=1
+      fi
+      if [ "$r_gw" = timeout ] && [ "$r_tls" = timeout ] && [ "$r_net" = open ]; then
+        c_grn "  $sbn reaches the internet, not the Mac's 127.0.0.1 or the engine's port"
+      elif [ "$r_gw" != open ] && [ "$r_tls" != open ]; then
+        c_ylw "  $sbn not verified: Mac ${r_gw:-no answer}, engine port ${r_tls:-no answer}, internet ${r_net:-no answer}"
+      fi
+    done
+  fi
+
   if email_enabled; then
     echo "email"
     info "mailbox $EMAIL_ACCOUNT"

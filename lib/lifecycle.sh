@@ -82,6 +82,92 @@ build_data_mounts() {
   done
 }
 
+# dind's entrypoint, in front of the image's own. The sandbox's traffic leaves through dind,
+# and podman's network hands anything addressed to the host gateway (192.168.127.254) to the
+# Mac's own 127.0.0.1, so without this the agent reached every service listening on the
+# Mac's loopback (Claude Code, editors, other engines' VMs), the VM itself (sshd, published
+# ports), the home network and the tailnet. Found 2026-12-09. The rules live in dind's own
+# network namespace, in the mangle table, which dockerd does not touch:
+#   AMPHORA-EGRESS, from FORWARD: drops what leaves dind's uplink for private, CGNAT,
+#     link-local, loopback and multicast ranges. DNS to dind's own resolver is the one
+#     exception. Traffic between inner containers never takes the uplink, and the internet
+#     is untouched. IPv6 is not used here, so all of it is dropped.
+#   AMPHORA-INPUT, from INPUT: what the sandbox addresses to dind itself (the engine's TLS
+#     port, on every bridge address) is not forwarded, so FORWARD never sees it. Only
+#     loopback, the uplink, where Hermes comes in, and replies are let through.
+# No default route means no rules, so it refuses to start rather than run unfiltered, and
+# set -e does the same for a rule that does not go in. Re-applied on every start.
+#
+# amphora_rules prints the rules exactly as `iptables -S` prints them back: the entrypoint
+# feeds its lines to iptables and doctor compares them with what is loaded, so a change here
+# is a change to both. Keep that form (option order, /32 on an address).
+DIND_EGRESS_RULES='
+amphora_uplink() {
+  ip -4 route show default | awk "{ for (i = 1; i < NF; i++) if (\$i == \"dev\") { print \$(i + 1); exit } }"
+}
+amphora_rules() { # 4|6 uplink
+  if [ "$1" = 4 ]; then
+    for ns in $(awk "\$1 == \"nameserver\" { print \$2 }" /etc/resolv.conf); do
+      case "$ns" in *:*) continue ;; esac
+      echo "-A AMPHORA-EGRESS -d $ns/32 -o $2 -p udp -m udp --dport 53 -j RETURN"
+      echo "-A AMPHORA-EGRESS -d $ns/32 -o $2 -p tcp -m tcp --dport 53 -j RETURN"
+    done
+    for r in 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 \
+             192.0.0.0/24 192.168.0.0/16 198.18.0.0/15 224.0.0.0/3; do
+      echo "-A AMPHORA-EGRESS -d $r -o $2 -j DROP"
+    done
+  else
+    echo "-A AMPHORA-EGRESS -j DROP"
+  fi
+  echo "-A AMPHORA-INPUT -i lo -j RETURN"
+  echo "-A AMPHORA-INPUT -i $2 -j RETURN"
+  echo "-A AMPHORA-INPUT -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN"
+  echo "-A AMPHORA-INPUT -j DROP"
+}
+# The families to filter: 6 only where the kernel has it.
+amphora_families() { echo 4; if [ -e /proc/net/if_inet6 ]; then echo 6; fi; }
+amphora_ipt() { # 4|6 args...
+  if [ "$1" = 4 ]; then shift; iptables -t mangle "$@"; else shift; ip6tables -t mangle "$@"; fi
+}
+'
+DIND_EGRESS_SH="$DIND_EGRESS_RULES"'
+set -eu
+up=$(amphora_uplink)
+[ -n "$up" ] || { echo "amphora: no default route; not starting without the egress filter" >&2; exit 1; }
+for f in $(amphora_families); do
+  for c in EGRESS:FORWARD INPUT:INPUT; do
+    hook=${c#*:}; c=AMPHORA-${c%%:*}
+    amphora_ipt "$f" -N "$c" 2>/dev/null || amphora_ipt "$f" -F "$c"
+    while amphora_ipt "$f" -D "$hook" -j "$c" 2>/dev/null; do :; done
+    amphora_ipt "$f" -I "$hook" 1 -j "$c"
+  done
+  rules=$(amphora_rules "$f" "$up")
+  while read -r rule; do
+    # Word-split on purpose: each line is an argument list.
+    amphora_ipt "$f" $rule
+  done <<EOF
+$rules
+EOF
+done
+exec dockerd-entrypoint.sh "$@"
+'
+# For doctor, run in dind: one line per family that is not exactly as above, or "ok".
+DIND_EGRESS_CHECK_SH="$DIND_EGRESS_RULES"'
+up=$(amphora_uplink)
+[ -n "$up" ] || { echo "no default route"; exit 0; }
+bad=0
+for f in $(amphora_families); do
+  for c in EGRESS:FORWARD INPUT:INPUT; do
+    hook=${c#*:}; c=AMPHORA-${c%%:*}
+    first=$(amphora_ipt "$f" -S "$hook" 2>/dev/null | awk "\$1 == \"-A\" { print; exit }")
+    [ "$first" = "-A $hook -j $c" ] || { echo "IPv$f: $c is not first in $hook"; bad=1; }
+  done
+  got=$(for c in AMPHORA-EGRESS AMPHORA-INPUT; do amphora_ipt "$f" -S "$c" 2>/dev/null; done | sed -n "/^-A /p")
+  [ "$got" = "$(amphora_rules "$f" "$up")" ] || { echo "IPv$f: the rules are not the ones this checkout installs"; bad=1; }
+done
+if [ "$bad" = 0 ]; then echo ok; fi
+'
+
 start_dind() {
   # Checked before the old container goes, so a bad path cannot leave dind down.
   bind_source_check "$WORKSPACE_HOST" "the projects folder" || return 1
@@ -124,7 +210,8 @@ start_dind() {
     ${vault_bind[@]+"${vault_bind[@]}"} \
     ${MOUNT_BIND_ARGS[@]+"${MOUNT_BIND_ARGS[@]}"} \
     "${DATA_MOUNT_ARGS[@]}" \
-    "$IMG_DIND" --storage-driver overlay2 >/dev/null
+    --entrypoint /bin/sh \
+    "$IMG_DIND" -c "$DIND_EGRESS_SH" amphora-dind --storage-driver overlay2 >/dev/null
   info "waiting for the inner engine to generate its TLS material"
   local i
   for i in $(seq 1 90); do
