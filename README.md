@@ -250,7 +250,7 @@ link and each optional service, and says what to do about anything red.
 | Every day | |
 |---|---|
 | `up` · `down` · `status` | start or recreate everything; stop, keeping all state; a quick look |
-| `chat` · `shell` · `sandbox` | talk to the agent; a shell in Hermes; a shell in the sandbox |
+| `chat [profile]` · `shell` · `sandbox` | talk to the agent, on the default profile or a named one (`chat claude`); a shell in Hermes; a shell in the sandbox |
 | `logs hermes\|dind\|searxng\|signal\|signal-relay\|mail\|matrix\|feeds\|agent` | follow a log |
 | `project ls` · `project new <name>` | the agent's projects |
 | `mount ls` · `mount add <path> [name] [--ro]` · `mount rm <name>` | folders the agent can reach |
@@ -348,8 +348,9 @@ Switch for one conversation with `/model <name>` in chat — a Signal group per 
 that a matter of picking a chat — or for good by editing the config and running
 `config push`; sessions and memory survive either way.
 
-**Profiles** add personalities on other models, each reached through a Signal group of its
-own (`AMPHORA_PROFILES`); direct messages and email stay on the default. Two are set up:
+**Profiles** add personalities on other models, each reached through a Signal group or a
+Matrix room of its own (`AMPHORA_PROFILES`), or from the terminal with `chat <profile>`;
+direct messages and email stay on the default. Two are set up:
 `codex` runs GPT-6.2 Sol on a ChatGPT subscription (`profiles login codex`), and `claude`
 runs Opus 5.5 on a Claude subscription through Nous' experimental DirectSDK plugin, with a
 token from `claude setup-token` stored by `secrets set profiles`. Neither has fallbacks, and a

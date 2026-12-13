@@ -113,7 +113,8 @@ amphoractl — Amphora: a containerised Hermes Agent on local Podman
                     main is the default profile
     token           log the bot in again, revoking its old token, and recreate hermes
     status | logs | reset local
-  chat              open an interactive Hermes session
+  chat [profile]    open an interactive Hermes session, on the default profile or one
+                    named in AMPHORA_PROFILES
   shell             root shell in the Hermes container
   sandbox           shell in the running agent sandbox container
   build-sandbox     rebuild the agent runtime image (after editing etc/sandbox/)
@@ -154,7 +155,7 @@ case "${1:-}" in
   logs)           shift; cmd_logs "${1:-hermes}" ;;
   config)         shift; [ "${1:-push}" = "push" ] || die "usage: amphoractl config push"
                   need_podman; owner_check; cmd_config_push ;;
-  chat)           need_podman; podman exec -it "$C_HERMES" hermes ;;
+  chat)           shift; need_podman; cmd_chat ${1+"$@"} ;;
   shell)          need_podman; podman exec -it "$C_HERMES" bash ;;
   sandbox)        need_podman
                   sb="$(podman exec "$C_DIND" sh -c 'docker ps -q --filter label=hermes-task-id | head -1' | tr -d '\r')"

@@ -271,6 +271,26 @@ cmd_profiles() {
   c_grn "$n signed in — the gateway picks it up on its next turn"
 }
 
+# `chat [profile]`: an interactive Hermes session, on the default profile or a named one.
+# A named one runs as Hermes' own user, as `profiles login` does, so what it writes into the
+# profile's folder stays readable by the gateway.
+cmd_chat() {
+  local n="${1:-}"
+  [ $# -le 1 ] || die "usage: amphoractl chat [profile]"
+  if [ -z "$n" ] || [ "$n" = "main" ] || [ "$n" = "default" ]; then
+    exec podman exec -it "$C_HERMES" hermes
+  fi
+  profiles_enabled || die "AMPHORA_PROFILES is not set — plain amphoractl chat opens the default profile"
+  case " $(profile_names | tr '\n' ' ') " in
+    *" $n "*) ;;
+    *) die "'$n' is not in AMPHORA_PROFILES (profiles: $(profile_names | tr '\n' ' ' | sed 's/ $//'))" ;;
+  esac
+  running "$C_HERMES" || die "hermes is not running — amphoractl up"
+  podman exec "$C_HERMES" test -d "$DATA_ROOT/profiles/$n" </dev/null >/dev/null 2>&1 \
+    || die "profile $n does not exist yet — amphoractl up creates it"
+  exec podman exec -it --user "$HERMES_DATA_UID:$HERMES_DATA_UID" "$C_HERMES" hermes -p "$n"
+}
+
 # Every podman secret some profile needs, one per line.
 profile_secret_names() {
   local n k
