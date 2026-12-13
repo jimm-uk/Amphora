@@ -475,7 +475,8 @@ sequenceDiagram
 *Optional — off unless `AMPHORA_MATRIX_SERVER_NAME` is set.* The stack runs a Matrix
 homeserver of its own, `amphora-matrix` ([Continuwuity](https://continuwuity.org)), with two
 accounts on it, yours and the bot's, and no link to any other Matrix server. You talk to it
-from the [Element X](https://element.io/app) app on your phone, which reaches the Mac over
+from the [Element X](https://element.io/app) app on your phone (or Element on a computer),
+which reaches the Mac over
 [Tailscale](https://tailscale.com), a private network between your own devices. Nothing is
 reachable from the internet. Each profile gets a room, and each new message in a room starts
 a thread that is a conversation of its own, so topics stay apart. [MATRIX.md](MATRIX.md) has
@@ -649,6 +650,31 @@ to run.
 Open the **Hermes** room (or whatever you named it) and send a message. The reply arrives
 in a thread under it; open the thread to answer within the same conversation. If nothing comes back within a minute or two, run `doctor`, and look
 at `./bin/amphoractl logs hermes`.
+
+### On a computer, too
+
+The desktop app, **Element** (the older app, not Element X, which is phone-only), can sign in
+to the same account from any computer on your tailnet, the Mac that runs the stack included.
+It becomes a second device on your account, with the same rooms and threads.
+
+1. Install Element from <https://element.io/download>, with Tailscale connected on that
+   computer and **Use Tailscale DNS** ticked in Tailscale's menu (the default).
+2. On the sign-in screen, click **Edit** beside the homeserver and enter
+   `https://amphora.tail1a2b3c.ts.net`. Element opens the server's sign-in page in your
+   default browser; sign in there with your username and the password from step 4, and the
+   browser hands you back to the app.
+3. Skip setting up secure backup and verifying the device, as on the phone. Threads need no
+   setting here.
+
+If the browser says the name's "DNS address could not be found", it is using its own
+**secure DNS**, which cannot see tailnet names. In Brave or Chrome, turn off **Use secure
+DNS** under Settings → Privacy and security → Security for the sign-in, and turn it back on
+afterwards: the app itself does not go through the browser. To check the network instead,
+run this in Terminal on that computer; text starting `{"versions"` means it is fine:
+
+```sh
+curl -sS https://amphora.tail1a2b3c.ts.net/_matrix/client/versions | head -c 200; echo
+```
 
 ### Using it
 
@@ -855,6 +881,7 @@ the new one has proved itself.
 | The agent's projects look empty | The machine does not share the folder (`shares`), or the sandbox is stale (`reset-sandbox`). |
 | Signal is alive but ignores someone | Their UUID is missing from `AMPHORA_SIGNAL_ALLOWED`; look for `Unauthorized user` in `logs hermes`. |
 | Element X cannot find the server | `tailscale serve status` should show `https://<server name>` → `127.0.0.1:8008`, with HTTPS on in the tailnet. Tailscale must be connected on the phone; try the `/_matrix/client/versions` page in Safari ([Matrix](#matrix), step 7). |
+| Signing in to Element on a computer, the browser says the DNS address could not be found | The browser's secure DNS cannot see tailnet names. In Brave or Chrome turn off **Use secure DNS** for the sign-in and back on afterwards. If `curl https://<server name>/_matrix/client/versions` fails in Terminal too, Tailscale is off or **Use Tailscale DNS** is unticked ([Matrix](#matrix), On a computer, too). |
 | `up` says a Matrix setting is wrong | `AMPHORA_MATRIX_SERVER_NAME` must be the Mac's full Tailscale name in lower case, without `https://`; `AMPHORA_MATRIX_USER` must be set, in lower case. |
 | `matrix init` says the server already has accounts | An earlier init got part of the way. `matrix reset local` (it asks you to type the server name), then `matrix init` again. |
 | The bot ignores a Matrix room | The room is encrypted (one you made yourself), or not in `AMPHORA_MATRIX_ROOMS`; `doctor` names which. |
