@@ -473,52 +473,201 @@ sequenceDiagram
 ## Matrix
 
 *Optional — off unless `AMPHORA_MATRIX_SERVER_NAME` is set.* The stack runs a Matrix
-homeserver of its own, `amphora-matrix` ([Continuwuity](https://continuwuity.org), Conduit's
-maintained fork), with federation off and two accounts on it: yours and the bot's. You talk to
-it from [Element X](https://element.io/app) on your phone, over [Tailscale](https://tailscale.com),
-and nothing leaves the house. Each profile gets a room, and each new message in a room starts a
-thread that is a session of its own — topics stay apart, which one rolling Signal chat cannot
-do. [MATRIX.md](MATRIX.md) has the reasoning.
+homeserver of its own, `amphora-matrix` ([Continuwuity](https://continuwuity.org)), with two
+accounts on it, yours and the bot's, and no link to any other Matrix server. You talk to it
+from the [Element X](https://element.io/app) app on your phone, which reaches the Mac over
+[Tailscale](https://tailscale.com), a private network between your own devices. Nothing is
+reachable from the internet. Each profile gets a room, and each new message in a room starts
+a thread that is a conversation of its own, so topics stay apart. [MATRIX.md](MATRIX.md) has
+the reasoning.
 
-Before you start: Tailscale on the Mac and the phone, in one tailnet, with **HTTPS
-certificates** switched on in its admin console. The server's name is the Mac's Tailscale
-HTTPS name (`tailscale status` shows it), and it is **permanent**; it is also published in
-certificate-transparency logs, so give the Mac a machine name that says nothing.
+Setting it up takes about half an hour. You need the Mac, with the stack already running
+(see [Quickstart](#quickstart)), and your phone. Run every `amphoractl` command from the
+checkout that runs the stack.
+
+### 1. Put the Mac and the phone on Tailscale
+
+1. Make a free account at <https://login.tailscale.com>.
+2. On the Mac, install Tailscale from the Mac App Store or from
+   <https://tailscale.com/download>, open it, and sign in with that account.
+3. On the phone, install the Tailscale app and sign in with the **same** account. Both
+   devices now appear on the **Machines** page of the admin console,
+   <https://login.tailscale.com/admin/machines>. Together they are your *tailnet*.
+4. Make the `tailscale` command available in Terminal. With the download from
+   tailscale.com, choose **Install CLI** in the app's settings. With the App Store version,
+   add this line to `~/.zshrc` and open a new Terminal window:
+
+   ```sh
+   alias tailscale=/Applications/Tailscale.app/Contents/MacOS/Tailscale
+   ```
+
+   Check with `tailscale status`, which lists both devices.
+
+### 2. Switch on HTTPS and choose the server's name
+
+Element X will only talk to a server with a proper HTTPS certificate. Tailscale issues one
+for each device's name inside your tailnet.
+
+1. Open <https://login.tailscale.com/admin/dns>. Make sure **MagicDNS** is enabled, and
+   under **HTTPS Certificates** choose **Enable HTTPS**.
+2. On the same page, note the **tailnet name**, something like `tail1a2b3c.ts.net`.
+3. Decide what to call the Mac. Its name is the first part of the server's name, and
+   **the server's name can never change** afterwards without deleting every account and
+   message. It also ends up in public certificate logs, so choose something that says
+   nothing about you, such as `amphora` or `m1`: lower-case letters, digits and hyphens.
+   To rename the Mac, go to **Machines**, click the **⋯** menu beside it, choose **Edit
+   machine name**, untick the option to take the name from the computer, and type the new
+   one.
+4. The server's name is the Mac's name and the tailnet name joined by a dot, for example
+   `amphora.tail1a2b3c.ts.net`. To read it off the Mac:
+
+   ```sh
+   tailscale status --json | grep -A2 '"CertDomains"'
+   ```
+
+   This prints the name in quotes. If it prints nothing, HTTPS is not enabled yet (step 1).
+   The name is always lower case, and must be written that way in the settings.
+
+### 3. Fill in the settings
+
+Open `etc/amphora.local` in an editor and add these lines (the Matrix block of
+`etc/amphora.local.example` is the same, with comments):
 
 ```sh
-$EDITOR etc/amphora.local                 # the Matrix block of the example
-./bin/amphoractl up                       # pulls the server; it waits for init
-./bin/amphoractl matrix init              # your account (asks a password, 20+ chars), the bot's,
-                                          # then registration closes
-./bin/amphoractl matrix rooms main=GLM    # a room per profile, you invited; applies with
-                                          # a config push
+AMPHORA_MATRIX_SERVER_NAME="amphora.tail1a2b3c.ts.net"   # yours, from step 2
+AMPHORA_MATRIX_USER="you"                                 # your username on the server
+#AMPHORA_MATRIX_BOT="hermes"                              # the bot's username; this is the default
+```
+
+- `AMPHORA_MATRIX_SERVER_NAME` is the full name from step 2: not a URL, so no `https://`
+  and no trailing dot or slash.
+- `AMPHORA_MATRIX_USER` is the username you will sign in to Element X with. Any short name
+  of lower-case letters and digits (`.`, `_`, `-` and `=` are allowed too). It is not an
+  email address and has nothing to do with any other account. Your full Matrix address is
+  then `@you:amphora.tail1a2b3c.ts.net`.
+- `AMPHORA_MATRIX_BOT` is the bot's username, `hermes` unless you set it. It must differ
+  from yours.
+- Leave `AMPHORA_MATRIX_ROOMS` out: `matrix rooms` writes it in step 6.
+
+Both usernames are fixed when `matrix init` creates the accounts in step 5. Changing either
+afterwards means `amphoractl matrix reset local`, which deletes everything on the server.
+
+Then apply the settings, which also checks them:
+
+```sh
+./bin/amphoractl up
+```
+
+It ends with `matrix: no accounts yet — amphoractl matrix init`. That is expected. An error
+naming a setting means a value is in the wrong form; the message says what it expects.
+
+### 4. Choose a password
+
+Make a new password of **at least 20 characters** in a password manager, and save it there
+as your Matrix password. It guards the only door into the server: anyone who can reach the
+Mac over the tailnet can try passwords as fast as they like, so it has to be long and
+random. You type it twice in the next step and once into Element X.
+
+### 5. Create the two accounts
+
+```sh
+./bin/amphoractl matrix init
+```
+
+It asks for the password twice (nothing shows as you type), then starts the server with
+sign-up open, creates your account and then the bot's, and restarts the server with sign-up
+closed. It ends with `registration closed` and `next: amphoractl matrix rooms`. Your account
+is the server's administrator; the bot's is not. If anything goes wrong, it stops the
+server and says what to do next.
+
+### 6. Make the rooms
+
+```sh
+./bin/amphoractl matrix rooms
+```
+
+The bot creates one room for the default profile, called **Hermes**, and one for each
+profile in `AMPHORA_PROFILES`, named after it (**Claude**, **Codex**), and invites you to
+each. To name them yourself, add `name=Title` pairs, where `main` is the default profile:
+`./bin/amphoractl matrix rooms main=GLM claude=Claude`. You can also rename them later in
+Element X.
+
+It saves the rooms' IDs into `etc/amphora.local` and asks `Apply now?`. Answer `y`. That
+runs `config push`, which restarts Hermes with Matrix switched on.
+
+### 7. Let the phone reach the server
+
+The server listens only on the Mac itself, at `127.0.0.1:8008`. This makes Tailscale put
+HTTPS in front of it, reachable only from your tailnet:
+
+```sh
 tailscale serve --bg --https=443 http://127.0.0.1:8008
+tailscale serve status
+```
+
+The first time, it may print a link asking you to enable Serve for your tailnet; open it,
+approve, and run the command again. `serve status` should show
+`https://amphora.tail1a2b3c.ts.net` with `proxy http://127.0.0.1:8008` under it, marked
+`(tailnet only)`. The setting survives restarts, and `--bg` means you can close Terminal.
+
+Never use `tailscale funnel` for this port: Funnel publishes to the whole internet.
+
+To check, open `https://amphora.tail1a2b3c.ts.net/_matrix/client/versions` in Safari on the
+phone, with Tailscale connected. It should show a page of text starting `{"versions"`. The
+very first visit can take up to a minute while Tailscale fetches the certificate.
+
+### 8. Check the stack
+
+```sh
 ./bin/amphoractl doctor
 ```
 
-Then sign in to Element X with `https://<the server name>` as the server, your localpart and
-the password `matrix init` asked for. Accept the invitations: **GLM** goes to the default profile,
-**Claude** and **Codex** to theirs. Rename them as you like.
+The `matrix` section should be all green: the server running and published on
+`127.0.0.1:8008` only, the bot's token accepted, `registration closed`, `federation off`,
+each room `ok`, and `tailscale serves https://… -> 127.0.0.1:8008`. Each red line says what
+to run.
 
-- **Threads are sessions.** A new top-level message is a new session; reply in its thread to
-  continue it. A room route covers every thread in it, so a thread stays with the room's
-  profile. There is no switching profile inside a room.
-- **Use the rooms `matrix rooms` made.** They are unencrypted, which is what lets the bot read
-  them; a chat you start yourself in Element X is encrypted, and the bot cannot read it.
-  `doctor` checks each listed room is unencrypted, invite-only and holds just the two of you.
-- **Profiles reached by Matrix alone** are listed by name in `AMPHORA_PROFILES`, without a
-  Signal group: `AMPHORA_PROFILES="claude codex"`. A new profile needs `up`, then
-  `matrix rooms` for its room.
-- **The bot's token** is a podman secret; `matrix token` replaces it and recreates Hermes.
+### 9. Sign in on the phone
+
+1. Install **Element X** from the App Store (Element X, not the older app called Element).
+2. Make sure Tailscale is connected on the phone.
+3. Open Element X and choose to sign in. When it offers a server, such as matrix.org,
+   choose to change it, and enter your server's name: `amphora.tail1a2b3c.ts.net`.
+4. Sign in with your username (`you`, or the full `@you:amphora.tail1a2b3c.ts.net`) and
+   the password from step 4. Depending on the version, Element X may show the server's own
+   sign-in page for this.
+5. If it asks to set up recovery or verify this device, you can skip it: these rooms are not
+   encrypted, so there is nothing to recover.
+6. Allow notifications when asked, so replies reach you while the app is closed.
+7. **Switch on threads:** in Element X's **Settings**, open **Labs** and turn on **Enable
+   thread replies**. Without it Element X shows no threads, and every reply you send starts
+   a new conversation with the bot instead of continuing the last one.
+8. The invitations from **Hermes** appear in the chat list. Accept each one.
+
+### 10. Say hello
+
+Open the **Hermes** room (or whatever you named it) and send a message. The reply arrives
+in a thread under it; open the thread to answer within the same conversation. If nothing comes back within a minute or two, run `doctor`, and look
+at `./bin/amphoractl logs hermes`.
+
+### Using it
+
+- **Each thread is a conversation.** A new message in the room starts a new one; reply in
+  its thread to continue it. This needs thread replies switched on in Element X (step 9).
+  If every reply gets a fresh, forgetful answer, that setting is off. A room belongs to one profile, and so does every thread in it.
+- **Talk to the bot only in the rooms `matrix rooms` made.** A chat you start yourself in
+  Element X is encrypted, and the bot cannot read it. `doctor` checks that each listed room
+  is unencrypted, invite-only and holds just the two of you.
+- **Adding a profile later:** add it to `AMPHORA_PROFILES` (a profile reached only by
+  Matrix is listed by name alone: `AMPHORA_PROFILES="claude codex"`), run `up`, then
+  `matrix rooms` again. Rooms that already exist are left as they are.
 - **Files** go the same way as on Signal: through `/mounts/outbox` and `MEDIA:`.
-- **Use a generated password, 20 characters or more.** Every device in the tailnet can try
-  passwords, and the server does not slow that down.
-- **Never turn on Tailscale Funnel for this port.** It would put that login on the internet;
-  `doctor` fails if it is on.
-- **To switch Matrix off,** unset `AMPHORA_MATRIX_SERVER_NAME` and run `config push`, which also
-  removes the server's container. Its volume stays until `matrix reset local`, which needs the
-  setting back.
-- **The Mac must be awake** for the phone to reach it, as for everything else here.
+- **The Mac must be awake** and on Tailscale for the phone to reach it.
+- **The bot's login** is kept in podman's secret store. `matrix token` renews it, if
+  `doctor` says it is refused (after restoring an older snapshot, for example).
+- **Switching Matrix off:** comment out `AMPHORA_MATRIX_SERVER_NAME` and run `config push`,
+  which also removes the server's container. Its data is kept; turning it back on brings
+  everything back. `matrix reset local` deletes it, which needs the setting in place.
 
 ---
 
@@ -705,7 +854,9 @@ the new one has proved itself.
 | Search returns nothing | A `403` in `logs searxng` means `json` is missing from `search.formats`. |
 | The agent's projects look empty | The machine does not share the folder (`shares`), or the sandbox is stale (`reset-sandbox`). |
 | Signal is alive but ignores someone | Their UUID is missing from `AMPHORA_SIGNAL_ALLOWED`; look for `Unauthorized user` in `logs hermes`. |
-| Element X cannot find the server | `tailscale serve status` should show `https://<server name>` → `127.0.0.1:8008`, with HTTPS on in the tailnet. |
+| Element X cannot find the server | `tailscale serve status` should show `https://<server name>` → `127.0.0.1:8008`, with HTTPS on in the tailnet. Tailscale must be connected on the phone; try the `/_matrix/client/versions` page in Safari ([Matrix](#matrix), step 7). |
+| `up` says a Matrix setting is wrong | `AMPHORA_MATRIX_SERVER_NAME` must be the Mac's full Tailscale name in lower case, without `https://`; `AMPHORA_MATRIX_USER` must be set, in lower case. |
+| `matrix init` says the server already has accounts | An earlier init got part of the way. `matrix reset local` (it asks you to type the server name), then `matrix init` again. |
 | The bot ignores a Matrix room | The room is encrypted (one you made yourself), or not in `AMPHORA_MATRIX_ROOMS`; `doctor` names which. |
 | Files the agent wrote have the wrong owner | The sandbox image was built for other ids: `build-sandbox`. |
 
@@ -746,4 +897,6 @@ connects the pieces, limits what they can reach and keeps them backed up.
 ## License
 
 [Apache License 2.0](LICENSE). Hermes Agent and the other images this stack runs are
+separate projects under their own licences.
+s are
 separate projects under their own licences.

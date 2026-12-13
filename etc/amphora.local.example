@@ -172,10 +172,15 @@
 # README.md and MATRIX.md. The server name is this Mac's Tailscale HTTPS name, and it is
 # PERMANENT: changing it means `amphoractl matrix reset local` and starting over. It is also
 # published in certificate-transparency logs, so pick a machine name that says nothing.
+# The Mac's machine name and the tailnet name, joined by a dot, in lower case; no https://.
+# `tailscale status --json | grep -A2 '"CertDomains"'` prints it once HTTPS is enabled.
 #AMPHORA_MATRIX_SERVER_NAME="mac.tailnet-0000.ts.net"
 
-# Your account's localpart (@you:<server name>), and the bot's. You are the only person the
-# bot answers; `amphoractl matrix init` creates both and closes registration.
+# Required with Matrix on: your username on the server, the one you sign in to Element X
+# with (lower-case letters and digits; . _ = - allowed). Not an email address. Your Matrix
+# address is then @you:<server name>. The bot's username defaults to hermes. You are the only
+# person the bot answers; `amphoractl matrix init` creates both accounts, and they are fixed
+# from then on.
 #AMPHORA_MATRIX_USER="you"
 #AMPHORA_MATRIX_BOT="hermes"
 

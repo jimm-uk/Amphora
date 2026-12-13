@@ -133,7 +133,9 @@ share the default's bot.
 
 Hermes treats a room of two members as a DM, and in a DM it threads only when told to, so
 `MATRIX_DM_AUTO_THREAD=true`: each new top-level message starts a thread, and each thread is
-a session. A route on a room also matches every thread in it (upstream's
+a session. Element X shows threads only with **Enable thread replies** switched on under
+Settings → Labs (checked 2026-12-13); without it each reply is a new top-level message, and
+so a new session. A route on a room also matches every thread in it (upstream's
 `gateway/profile_routing.py` compares `chat_id` with the thread's `parent_chat_id`), so a
 topic stays with the profile whose room it began in, and replies go back into its thread.
 Choosing a profile per thread inside one room is not possible this way: routes are static
