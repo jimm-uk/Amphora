@@ -301,6 +301,37 @@ A folder must also be **shared by the machine**, or it arrives empty with no err
 fixed when the machine is created, so `mount add` accepts one outside them with a warning,
 `up` skips it, and `doctor` stays red until you [replace the machine](#replacing-the-machine).
 
+## Using a test bed
+
+A profile can work on a machine elsewhere on the Mac, such as a macOS VM for Xcode and the
+iOS Simulator, over SSH, as its own non-admin user there. Nothing else on the Mac's
+localhost becomes reachable.
+
+1. On the test bed's side, make a user for the agent with a key of its own, and get the
+   test bed's `known_hosts` line, for `127.0.0.1` and its port. Keep the private key
+   outside every folder another agent or VM can read.
+2. Put the key, the `known_hosts` line and an ssh config in a folder of their own, give it
+   to the agent read-only (`mount add <folder> testbed --ro`; it must be in the machine's
+   shares) and keep the key at mode 600:
+   ```
+   Host testbed
+     HostName host.containers.internal
+     Port <port>
+     User <user>
+     IdentityFile /mounts/testbed/id_ed25519
+     IdentitiesOnly yes
+     UserKnownHostsFile /mounts/testbed/known_hosts
+     StrictHostKeyChecking yes
+   ```
+   with the `known_hosts` line rewritten for that name: `[host.containers.internal]:<port> ssh-ed25519 …`.
+3. In `etc/amphora.local`, `AMPHORA_SANDBOX_HOST_PORTS="<port>"`, then `amphoractl up`
+   (and `build-sandbox` once, for the ssh client).
+4. The agent runs `ssh -F /mounts/testbed/config testbed …`. `doctor` shows each listed
+   port reached from every sandbox, and the dashboard's port still refused.
+
+Every profile's sandbox can reach a listed port; only the key decides who logs in. Tell
+the profile that should use it where the config is.
+
 ---
 
 ## Settings

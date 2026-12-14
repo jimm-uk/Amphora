@@ -669,7 +669,7 @@ EOF
   # the internet. Without both the answer is "not verified", never green.
   if running "$C_DIND"; then
     echo "sandbox egress"
-    local res hostgw sbgw n_sb sbid sbn r_gw r_tls r_net
+    local res hostgw sbgw n_sb sbid sbn r_gw r_tls r_net r_hp hp r
     res="$(podman exec "$C_DIND" sh -c "$DIND_EGRESS_CHECK_SH" </dev/null 2>/dev/null | tr -d '\r' || true)"
     if [ "$res" = ok ]; then
       c_grn "  filter in place, every rule as installed"
@@ -677,6 +677,15 @@ EOF
       c_red "  the sandbox may reach the Mac's 127.0.0.1, the VM, the LAN or the engine's port — amphoractl up"
       printf '%s\n' "${res:-could not read the rules}" | sed 's/^/    /'
       ok=1
+    fi
+    # AMPHORA_SANDBOX_HOST_PORTS: what dind was started with is what its rules use.
+    host_ports_check || ok=1
+    res="$(podman exec "$C_DIND" printenv AMPHORA_HOST_PORTS </dev/null 2>/dev/null | tr -d '\r' || true)"
+    if [ "$res" != "$SANDBOX_HOST_PORTS" ]; then
+      c_red "  dind opens Mac port(s) '${res:-none}', the settings say '${SANDBOX_HOST_PORTS:-none}' — amphoractl up"
+      ok=1
+    elif [ -n "$SANDBOX_HOST_PORTS" ]; then
+      info "the sandbox may reach the Mac's 127.0.0.1 on port(s) $SANDBOX_HOST_PORTS (AMPHORA_SANDBOX_HOST_PORTS)"
     fi
     hostgw="$(podman exec "$C_DIND" sh -c \
       'h=$(awk "\$2 == \"host.containers.internal\" { print \$1; exit }" /etc/hosts)
@@ -691,6 +700,8 @@ EOF
     elif [ -z "$hostgw" ]; then
       c_ylw "  not verified from the sandbox: dind itself does not reach the Mac's port $PORT_DASH, so there is nothing to compare with"
     fi
+    local -a hp_targets=()
+    for hp in $SANDBOX_HOST_PORTS; do hp_targets+=("$hostgw:$hp"); done
     n_sb=0
     while [ "$n_sb" -lt "${#DS_IDS[@]}" ]; do
       sbid="${DS_IDS[$n_sb]}"; sbn="${DS_NAMES[$n_sb]}"; n_sb=$((n_sb + 1))
@@ -709,10 +720,22 @@ for t in sys.argv[1:]:
     except socket.timeout:
         print('timeout')
     except OSError as e:
-        print(type(e).__name__)" "$hostgw:$PORT_DASH" "$sbgw:2376" openrouter.ai:443 </dev/null 2>/dev/null \
+        print(type(e).__name__)" "$hostgw:$PORT_DASH" "$sbgw:2376" openrouter.ai:443 \
+        ${hp_targets[@]+"${hp_targets[@]}"} </dev/null 2>/dev/null \
         | tr -d '\r' | tr '\n' ' ' || true)"
-      r_gw=""; r_tls=""; r_net=""
-      read -r r_gw r_tls r_net <<<"$res" || true
+      r_gw=""; r_tls=""; r_net=""; r_hp=""
+      read -r r_gw r_tls r_net r_hp <<<"$res" || true
+      # Each listed Mac port: open is the point. Refused means the filter let it through and
+      # nothing listens on the Mac (a test bed that is off); a timeout means it was dropped.
+      for hp in $SANDBOX_HOST_PORTS; do
+        r="${r_hp%% *}"; r_hp="${r_hp#"$r"}"; r_hp="${r_hp# }"
+        case "$r" in
+          open) c_grn "  $sbn reaches the Mac's port $hp, as listed" ;;
+          ConnectionRefusedError) c_ylw "  $sbn: the Mac's port $hp is let through but nothing answers (is its service up?)" ;;
+          skipped) ;;
+          *) c_red "  $sbn does not reach the Mac's listed port $hp (${r:-no answer}) — amphoractl up"; ok=1 ;;
+        esac
+      done
       if [ "$r_gw" = open ]; then
         c_red "  $sbn reaches the Mac's 127.0.0.1 through $hostgw"; ok=1
       fi

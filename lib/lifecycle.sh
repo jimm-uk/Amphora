@@ -98,9 +98,11 @@ build_data_mounts() {
 # ports), the home network and the tailnet. Found 2026-12-09. The rules live in dind's own
 # network namespace, in the mangle table, which dockerd does not touch:
 #   AMPHORA-EGRESS, from FORWARD: drops what leaves dind's uplink for private, CGNAT,
-#     link-local, loopback and multicast ranges. DNS to dind's own resolver is the one
-#     exception. Traffic between inner containers never takes the uplink, and the internet
-#     is untouched. IPv6 is not used here, so all of it is dropped.
+#     link-local, loopback and multicast ranges. DNS to dind's own resolver is one
+#     exception; the other is TCP to the host gateway on each AMPHORA_SANDBOX_HOST_PORTS
+#     port (AMPHORA_HOST_PORTS in dind's environment), which reaches that port on the
+#     Mac's 127.0.0.1. Unset, there is no such rule. Traffic between inner containers
+#     never takes the uplink, and the internet is untouched. IPv6 is not used here, so all of it is dropped.
 #   AMPHORA-INPUT, from INPUT: what the sandbox addresses to dind itself (the engine's TLS
 #     port, on every bridge address) is not forwarded, so FORWARD never sees it. Only
 #     loopback, the uplink, where Hermes comes in, and replies are let through.
@@ -114,6 +116,12 @@ DIND_EGRESS_RULES='
 amphora_uplink() {
   ip -4 route show default | awk "{ for (i = 1; i < NF; i++) if (\$i == \"dev\") { print \$(i + 1); exit } }"
 }
+# The host gateway: podman hands what is addressed to it to 127.0.0.1 on the Mac.
+amphora_gateway() {
+  h=$(awk "\$2 == \"host.containers.internal\" { print \$1; exit }" /etc/hosts)
+  [ -n "$h" ] || h=$(getent ahostsv4 host.containers.internal 2>/dev/null | awk "{ print \$1; exit }")
+  case "$h" in *.*.*.*) echo "$h" ;; esac
+}
 amphora_rules() { # 4|6 uplink
   if [ "$1" = 4 ]; then
     for ns in $(awk "\$1 == \"nameserver\" { print \$2 }" /etc/resolv.conf); do
@@ -121,6 +129,14 @@ amphora_rules() { # 4|6 uplink
       echo "-A AMPHORA-EGRESS -d $ns/32 -o $2 -p udp -m udp --dport 53 -j RETURN"
       echo "-A AMPHORA-EGRESS -d $ns/32 -o $2 -p tcp -m tcp --dport 53 -j RETURN"
     done
+    if [ -n "${AMPHORA_HOST_PORTS:-}" ]; then
+      gw=$(amphora_gateway)
+      if [ -n "$gw" ]; then
+        for p in $AMPHORA_HOST_PORTS; do
+          echo "-A AMPHORA-EGRESS -d $gw/32 -o $2 -p tcp -m tcp --dport $p -j RETURN"
+        done
+      fi
+    fi
     for r in 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 \
              192.0.0.0/24 192.168.0.0/16 198.18.0.0/15 224.0.0.0/3; do
       echo "-A AMPHORA-EGRESS -d $r -o $2 -j DROP"
@@ -143,6 +159,9 @@ DIND_EGRESS_SH="$DIND_EGRESS_RULES"'
 set -eu
 up=$(amphora_uplink)
 [ -n "$up" ] || { echo "amphora: no default route; not starting without the egress filter" >&2; exit 1; }
+if [ -n "${AMPHORA_HOST_PORTS:-}" ] && [ -z "$(amphora_gateway)" ]; then
+  echo "amphora: host.containers.internal does not resolve; the sandbox gets no Mac port ($AMPHORA_HOST_PORTS)" >&2
+fi
 for f in $(amphora_families); do
   for c in EGRESS:FORWARD INPUT:INPUT; do
     hook=${c#*:}; c=AMPHORA-${c%%:*}
@@ -177,8 +196,26 @@ done
 if [ "$bad" = 0 ]; then echo ok; fi
 '
 
+# AMPHORA_SANDBOX_HOST_PORTS: port numbers, and none the stack itself publishes, so the
+# sandbox never reaches the dashboard or the Matrix server this way.
+host_ports_check() {
+  local p bad=0
+  for p in $SANDBOX_HOST_PORTS; do
+    case "$p" in
+      *[!0-9]*) c_red "  AMPHORA_SANDBOX_HOST_PORTS: '$p' is not a port number"; bad=1; continue ;;
+    esac
+    if [ "$p" -lt 1024 ] || [ "$p" -gt 65535 ]; then
+      c_red "  AMPHORA_SANDBOX_HOST_PORTS: $p is outside 1024-65535"; bad=1
+    elif [ "$p" = "$PORT_DASH" ] || [ "$p" = "$MATRIX_PORT" ]; then
+      c_red "  AMPHORA_SANDBOX_HOST_PORTS: $p is the stack's own (dashboard or Matrix)"; bad=1
+    fi
+  done
+  return "$bad"
+}
+
 start_dind() {
   # Checked before the old container goes, so a bad path cannot leave dind down.
+  host_ports_check || return 1
   bind_source_check "$WORKSPACE_HOST" "the projects folder" || return 1
   bind_source_check "$OUTBOX_HOST" "the outbox (AMPHORA_OUTBOX)" || return 1
 
@@ -212,6 +249,7 @@ start_dind() {
     --restart unless-stopped \
     --privileged \
     -e DOCKER_TLS_CERTDIR=/certs \
+    -e AMPHORA_HOST_PORTS="$SANDBOX_HOST_PORTS" \
     -v "$VOL_CERTS:/certs" \
     -v "$VOL_DIND:/var/lib/docker" \
     -v "$WORKSPACE_HOST:$SB_PROJECTS" \

@@ -26,6 +26,13 @@ SB_PROJECTS="/projects"
 SB_MOUNTS="/mounts"
 WORKSPACE_HOST="${AMPHORA_WORKSPACE:-$RUNTIME_DIR/projects}"   # -> /projects
 
+# TCP ports on the Mac's 127.0.0.1 that the agent's sandboxes may reach through the podman
+# gateway (host.containers.internal), e.g. a test bed's SSH. Empty: none, and dind's egress
+# filter is exactly as without the setting. Space-separated, 1024-65535, never the
+# dashboard's or the Matrix server's port (host_ports_check). Every profile's sandbox gets
+# them; only a key decides who logs in.
+SANDBOX_HOST_PORTS="${AMPHORA_SANDBOX_HOST_PORTS:-}"
+
 # HERMES_WRITE_SAFE_ROOT: the file tools write under these and nowhere else. Every mount
 # lives under the first two, so adding one never widens the list; --ro is enforced by
 # the mount itself. /opt/data is Hermes' own state.
