@@ -374,9 +374,20 @@ restore_snapshot() {
   return "$rc"
 }
 
+# Ends with up and doctor, since a restored volume is no use until the stack is recreated
+# on it. --no-up stops after the volumes, for the one case where up must wait: rolling the
+# code back first, because a newer Hermes would migrate the older state.db it was given.
 cmd_restore() {
   need_podman
-  local dir="${1:-}" v found="" a
+  local dir="" v found="" a noup=0
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --no-up) noup=1 ;;
+      -*) die "usage: amphoractl restore [--no-up] [stamp]" ;;
+      *) [ -z "$dir" ] || die "usage: amphoractl restore [--no-up] [stamp]"; dir="$1" ;;
+    esac
+    shift
+  done
   if [ -z "$dir" ]; then
     dir="$(ls -1d "$BACKUP_DIR"/[0-9]* 2>/dev/null | sort | tail -1 || true)"
   elif [ ! -d "$dir" ] && [ -d "$BACKUP_DIR/$dir" ]; then
@@ -396,5 +407,7 @@ cmd_restore() {
 
   restore_snapshot "$dir" "$found" || die "restore incomplete — see above; run it again before 'up'"
   c_grn "restored"
-  info "next: amphoractl up"
+  if [ "$noup" = 1 ]; then info "next, when the code is right: amphoractl up"; return 0; fi
+  cmd_up
+  cmd_doctor || c_ylw "doctor reported failures above"
 }

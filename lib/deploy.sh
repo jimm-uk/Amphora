@@ -241,7 +241,7 @@ cmd_rollback() {
     [ -n "$LAST_SNAPSHOT" ] || die "the current state could not be snapshotted — nothing was changed"
     info "the state before this rollback is snapshot $LAST_SNAPSHOT"
     restore_snapshot "$dir" "$found" \
-      || die "restore incomplete, code not rolled back. Run: amphoractl restore $stamp, then rollback, then up"
+      || die "restore incomplete, code not rolled back. Run: amphoractl restore --no-up $stamp, then rollback, then up"
   fi
   git_here reset -q --hard "$prev"
   printf '%s rollback %s %s\n' "$(date +%Y%m%d-%H%M%S)" "$head" "$prev" >> "$DEPLOY_LOG"

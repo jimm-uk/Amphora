@@ -130,7 +130,8 @@ amphoractl — Amphora: a containerised Hermes Agent on local Podman
   backup            snapshot the unrebuildable volumes to backups/ (stops Hermes briefly)
     ls              list snapshots
     schedule on|off|status   nightly LaunchAgent at 03:30
-  restore [stamp]   restore a snapshot (default: the newest)
+  restore [stamp]   restore a snapshot (default: the newest), then up and doctor;
+                    --no-up stops after the volumes
   promote [--apply] [branch]
                     in the live install: fetch dev from origin, snapshot, fast-forward
                     main to it, push, and say what to restart. --apply also restarts
@@ -181,7 +182,7 @@ case "${1:-}" in
   backup)         shift
                   case "${1:-run}" in ls) ;; *) need_podman; owner_check ;; esac
                   cmd_backup ${1+"$@"} ;;
-  restore)        shift; need_podman; owner_check; cmd_restore "${1:-}" ;;
+  restore)        shift; need_podman; owner_check; cmd_restore ${1+"$@"} ;;
   nuke)           need_podman; owner_check; cmd_nuke ;;
   promote)        shift; cmd_promote ${1+"$@"} ;;
   deploy-apply)   shift; need_podman; owner_check; cmd_deploy_apply "$@" ;;   # exec'd by promote --apply

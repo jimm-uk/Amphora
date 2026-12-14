@@ -4,6 +4,7 @@ Changes to `amphoractl` that alter what you type. Newest first.
 
 ## 2026-12-14
 
+- **`restore`** ends with `up` and `doctor`; `restore --no-up` stops after the volumes.
 - **`secrets set`** asks only for what is missing, so it is safe to run any time.
   `secrets set <name>` replaces one: `openrouter`, `dashboard`, `email`, or a profile key's
   name (`claude_code_oauth_token`, say). `secrets list` also names what is missing.

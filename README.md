@@ -270,7 +270,7 @@ link and each optional service, and says what to do about anything red.
 | Looking after it | |
 |---|---|
 | `doctor` | diagnose everything; read-only, safe from any checkout |
-| `backup` · `backup ls` · `backup schedule on\|off\|status` · `restore [stamp]` | snapshots |
+| `backup` · `backup ls` · `backup schedule on\|off\|status` · `restore [stamp]` | snapshots; `restore` ends with `up` and `doctor` (`--no-up` stops before) |
 | `update check` | is there a newer Hermes? Changes nothing that is running |
 | `update` | snapshot, pull newer dind and SearXNG, recreate; says if a newer Hermes is out |
 | `update --notes-read [--version <tag>]` | the same, and take the newer Hermes (stable unless a tag is named), once you have read its notes |
@@ -777,7 +777,7 @@ Everything the agent has learned lives in podman volumes inside the VM, and
 ./bin/amphoractl backup schedule on      # nightly at 03:30, keeps the newest 14
 ./bin/amphoractl backup                  # now
 ./bin/amphoractl backup ls
-./bin/amphoractl restore                 # the newest; or name a stamp
+./bin/amphoractl restore                 # the newest, or name a stamp; then up and doctor
 ```
 
 A snapshot stops Hermes for a few seconds, so its SQLite state is copied whole rather than
@@ -893,8 +893,8 @@ figure it shows, since a disk can only grow.
 By hand, should the command fail part-way: `backup`; keep each secret with
 `podman secret inspect --showsecret --format '{{.SecretData}}' <name>`; `down`;
 `podman machine rm amphora`; the `init` that `shares` prints; `podman machine start amphora`;
-`shares` (every line green); recreate the secrets with `podman secret create`; `restore`;
-`up`; `doctor`.
+`shares` (every line green); recreate the secrets with `podman secret create`; `restore`
+(which runs `up` and `doctor`).
 
 ---
 
