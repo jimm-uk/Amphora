@@ -218,6 +218,11 @@ start_dind() {
   host_ports_check || return 1
   bind_source_check "$WORKSPACE_HOST" "the projects folder" || return 1
   bind_source_check "$OUTBOX_HOST" "the outbox (AMPHORA_OUTBOX)" || return 1
+  local -a testbed_bind=()
+  if testbed_enabled; then
+    bind_source_check "$TESTBED_HOST" "the test-bed folder (AMPHORA_SANDBOX_HOST_PORTS)" || return 1
+    testbed_bind=(-v "$TESTBED_HOST:$SB_TESTBED:ro")
+  fi
 
   # An array, not an unquoted ${VAR:+...}: a vault path with a space in it would
   # otherwise word-split into two broken arguments. bash 3.2 has indexed arrays.
@@ -254,6 +259,7 @@ start_dind() {
     -v "$VOL_DIND:/var/lib/docker" \
     -v "$WORKSPACE_HOST:$SB_PROJECTS" \
     -v "$OUTBOX_HOST:$SB_OUTBOX" \
+    ${testbed_bind[@]+"${testbed_bind[@]}"} \
     ${vault_bind[@]+"${vault_bind[@]}"} \
     ${MOUNT_BIND_ARGS[@]+"${MOUNT_BIND_ARGS[@]}"} \
     "${DATA_MOUNT_ARGS[@]}" \

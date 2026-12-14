@@ -173,7 +173,9 @@ write_stack_pointer() {
 # board, etc/mounts — are never created: a missing one is more likely a typo.
 ensure_runtime_dirs() {
   mkdir -p "$WORKSPACE_HOST" "$OUTBOX_HOST"
+  if testbed_enabled; then mkdir -p "$TESTBED_HOST" && chmod 700 "$TESTBED_HOST"; fi
 }
 
 vault_kanban_enabled() { [ -n "$VAULT_KANBAN" ]; }
+testbed_enabled() { [ -n "$SANDBOX_HOST_PORTS" ]; }
 
