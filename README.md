@@ -306,28 +306,20 @@ A profile can work on a machine elsewhere on the Mac, such as a macOS VM for Xco
 iOS Simulator, over SSH, as its own non-admin user there. Nothing else on the Mac's
 localhost becomes reachable.
 
-1. On the test bed's side, make a user for the agent with a key of its own, and get the
-   test bed's `known_hosts` line, for `127.0.0.1` and its port. Keep the private key
-   outside every folder another agent or VM can read.
-2. In a folder of your own, put three files: the private key `id_ed25519`, the
-   `known_hosts` line rewritten for the gateway's name
-   (`[host.containers.internal]:<port> ssh-ed25519 …`), and `config`:
-   ```
-   Host testbed
-     HostName host.containers.internal
-     Port <port>
-     User <user>
-     IdentityFile /mounts/testbed/id_ed25519
-     IdentitiesOnly yes
-     UserKnownHostsFile /mounts/testbed/known_hosts
-     StrictHostKeyChecking yes
-   ```
-3. In `etc/amphora.local`, `AMPHORA_SANDBOX_HOST_PORTS="<port>"`. Then
-   `amphoractl secrets set testbed`, which asks for that folder and stores the three files
-   as podman secrets (`testbed_<file>`); the folder is not read again, so delete it if you
-   like. Then `amphoractl up`. Nothing is bound from the Mac, so no machine share is
-   needed, and the files never enter Hermes' data or a snapshot.
-4. The agent runs `ssh -F /mounts/testbed/config testbed …`. In every sandbox the three
+1. On the test bed's side, make a user for the agent (not an admin), and get the test
+   bed's `known_hosts` line for `127.0.0.1` and its port.
+2. In `etc/amphora.local`, `AMPHORA_SANDBOX_HOST_PORTS="<port>"`.
+3. `amphoractl secrets set testbed`. It asks for that user's name and the `known_hosts`
+   line, makes a new key pair, and stores the private key, an ssh config and the
+   `known_hosts` line (rewritten for `host.containers.internal`) as podman secrets
+   (`testbed_<file>`). The private key never leaves podman's store. It prints the public
+   key: add that line to the user's `~/.ssh/authorized_keys` on the test bed. Running it
+   again makes a new key, which is how to rotate one. (For a key made elsewhere,
+   `secrets set testbed <folder>` stores a folder's `id_ed25519`, `known_hosts` and
+   `config` instead.)
+4. `amphoractl up`. Nothing is bound from the Mac, so no machine share is needed, and the
+   files never enter Hermes' data or a snapshot.
+5. The agent runs `ssh -F /mounts/testbed/config testbed …`. In every sandbox the three
    files are read-only, owned by the sandbox user and mode 0400. `doctor` checks that,
    that the key is in no archive of the newest snapshot, and that each listed port is
    reached from every sandbox while the dashboard's port is still refused.
