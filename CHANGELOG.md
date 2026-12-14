@@ -4,6 +4,9 @@ Changes to `amphoractl` that alter what you type. Newest first.
 
 ## 2026-12-14
 
+- **`promote`** applies by default: what was `promote --apply` (restart what the change
+  needs, copy CLAUDE.md, doctor). `promote --no-apply` is the old plain promote;
+  `--apply` is still accepted.
 - **`restore`** ends with `up` and `doctor`; `restore --no-up` stops after the volumes.
 - **`secrets set`** asks only for what is missing, so it is safe to run any time.
   `secrets set <name>` replaces one: `openrouter`, `dashboard`, `email`, or a profile key's

@@ -22,7 +22,7 @@
 # must not be, and must not be inside any git repository.
 #AMPHORA_RUNTIME_DIR="$HOME/amphora-runtime"
 
-# The checkout where changes are made, in the live install only. `promote --apply` copies
+# The checkout where changes are made, in the live install only. `promote` copies
 # its CLAUDE.md here, since that file is gitignored and promote does not carry it.
 #AMPHORA_DEV_DIR="$HOME/Projects/Amphora"
 

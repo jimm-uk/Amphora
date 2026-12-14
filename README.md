@@ -274,7 +274,7 @@ link and each optional service, and says what to do about anything red.
 | `update check` | is there a newer Hermes? Changes nothing that is running |
 | `update` | snapshot, pull newer dind and SearXNG, recreate; says if a newer Hermes is out |
 | `update --notes-read [--version <tag>]` | the same, and take the newer Hermes (stable unless a tag is named), once you have read its notes |
-| `promote` · `rollback [--data]` | move `main` to `dev`, or back (live checkout only) |
+| `promote` · `rollback [--data]` | move `main` to `dev` and apply it, or back (live checkout only) |
 | `nuke` | remove everything, secrets included; asks first |
 
 `restart` is another name for `up`.
@@ -855,8 +855,10 @@ cd Amphora-dev && git commit …
 cd ../Amphora && ./bin/amphoractl promote
 ```
 
-`promote` takes a snapshot, moves `main` up to `dev` and pushes it. Then it tells you which of
-`up`, `config push` or `build-sandbox` to run. Run that, then `doctor`. If it was a mistake,
+`promote` takes a snapshot, moves `main` up to `dev`, pushes it, runs whichever of `up`,
+`config push` or `build-sandbox` the change needs, then `doctor`, and ends on one line:
+`deployed <sha> · pushed · doctor passed`. `promote --no-apply` stops after the push and
+tells you what to run. If it was a mistake,
 `rollback` undoes the code; `rollback --data` undoes the data too and runs `up`.
 
 A second Mac is a separate deployment with its own settings, secrets, number and mailbox.

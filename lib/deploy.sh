@@ -5,11 +5,12 @@
 # ----------------------------------------------------------- promote/rollback --
 # The live install runs main; work happens on dev, in a checkout of its own that cannot
 # touch the stack (owner_check). Promoting is a fast-forward of main to dev, with a
-# snapshot first and a line in the deploy log so it can be walked back. Plain promote
-# and rollback restart nothing: they say which of up / config push / build-sandbox the
-# change needs. `promote --apply` runs it as well, then doctor, and ends on one line
-# saying how the deploy went: added 2026-12-07, after a deploy took the user eight rounds
-# of commands, one of which failed silently. You still watch it; you no longer drive it.
+# snapshot first and a line in the deploy log so it can be walked back. promote then runs
+# whichever of up / config push / build-sandbox the change needs, copies CLAUDE.md, runs
+# doctor and ends on one line saying how the deploy went: `--apply` from 2026-12-07, after
+# a deploy took the user eight rounds of commands, and the default since 2026-12-14.
+# `promote --no-apply` and rollback restart nothing and say what the change needs
+# (deploy_advice).
 DEPLOY_LOG="$RUNTIME_DIR/logs/deployed"
 
 git_here() { git -C "$STACK_DIR" "$@"; }
@@ -70,11 +71,12 @@ deploy_advice() {
 }
 
 cmd_promote() {
-  local src="dev" apply=0 from to a pushed="no origin"
+  local src="dev" apply=1 from to a pushed="no origin"
   for a in ${1+"$@"}; do
     case "$a" in
-      --apply) apply=1 ;;
-      -*) die "usage: amphoractl promote [--apply] [branch]" ;;
+      --apply) apply=1 ;;   # the default; accepted so older notes still work
+      --no-apply) apply=0 ;;
+      -*) die "usage: amphoractl promote [--no-apply] [branch]" ;;
       *) src="$a" ;;
     esac
   done
@@ -118,7 +120,7 @@ cmd_promote() {
   deploy_advice "$from" "$to"
 }
 
-# The second half of `promote --apply`, run by the promoted code. Not in usage: it is
+# The second half of `promote`, run by the promoted code. Not in usage: it is
 # only ever exec'd by promote. Stops at the first failure, saying where it stopped.
 cmd_deploy_apply() {
   local from="$1" to="$2" pushed="$3" short doctor="passed" rc=0
