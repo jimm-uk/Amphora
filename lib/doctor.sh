@@ -282,37 +282,30 @@ cmd_doctor() {
     fi
   fi
 
-  # The test bed's key: present in dind as the Mac has it, read-only and the sandbox user's
-  # own in every running sandbox, and in no archive of the newest snapshot.
+  # The test bed's key (`secrets set testbed`): in dind, read-only and the sandbox user's
+  # in every running sandbox, and in no archive of the newest snapshot. One line when well.
   if [ -n "$SANDBOX_HOST_PORTS" ]; then
     echo "test-bed key"
-    if ! testbed_enabled; then
-      info "no $TESTBED_HOST: the sandbox gets the port(s) and no key (README, \"Using a test bed\")"
-    else
+    if ! testbed_stored; then
       testbed_check || ok=1
-      case "$(ls -ld "$TESTBED_HOST" 2>/dev/null)" in
-        drwx------*) ;;
-        *) c_ylw "  $TESTBED_HOST can be read by other users of this Mac — chmod 700 it" ;;
-      esac
-      if running "$C_DIND"; then
-        local tb_f tb_mac tb_dind tb_st tb_opts tb_j tb_bad
+      info "none stored: the sandbox gets the port(s) and no key (amphoractl secrets set testbed)"
+    else
+      local tb_f tb_st tb_opts tb_j tb_bad=0 tb_seen="" tb_pat tb_snap tb_a tb_n tb_hit="" tb_note=""
+      if ! running "$C_DIND"; then
+        c_ylw "  dind is down: not checked"; tb_bad=1
+      else
         for tb_f in $TESTBED_FILES; do
-          tb_mac="$(cksum < "$TESTBED_HOST/$tb_f" 2>/dev/null | awk '{ print $1, $2 }' || true)"
-          tb_dind="$(podman exec "$C_DIND" sh -c "cksum < '$SB_TESTBED/$tb_f'" </dev/null 2>/dev/null \
-                     | tr -d '\r' | awk '{ print $1, $2 }' || true)"
-          if [ -z "$tb_dind" ]; then
-            c_red "  $SB_TESTBED/$tb_f is not in dind — amphoractl up"; ok=1
-          elif [ "$tb_dind" != "$tb_mac" ]; then
-            c_red "  $SB_TESTBED/$tb_f in dind differs from $TESTBED_HOST/$tb_f — amphoractl up"; ok=1
+          if ! podman exec "$C_DIND" test -s "$SB_TESTBED/$tb_f" </dev/null >/dev/null 2>&1; then
+            c_red "  $SB_TESTBED/$tb_f is not in dind — amphoractl up"; ok=1; tb_bad=1; continue
           fi
-          tb_j=0; tb_bad=0
+          tb_j=0
           while [ "$tb_j" -lt "${#DS_IDS[@]}" ]; do
             tb_opts="$(printf '%s\n' "${DS_MOUNTS[$tb_j]}" \
                        | awk -v want="$SB_TESTBED/$tb_f" '$2 == want { print $4 }' | tail -1 || true)"
             tb_st="$(podman exec "$C_DIND" docker exec "${DS_IDS[$tb_j]}" \
                        stat -c '%u %a' "$SB_TESTBED/$tb_f" </dev/null 2>/dev/null | tr -d '\r' || true)"
             if [ -z "$tb_opts" ] || [ -z "$tb_st" ]; then
-              c_red "  ${DS_NAMES[$tb_j]} sandbox has no $SB_TESTBED/$tb_f — amphoractl up"; ok=1; tb_bad=1
+              c_red "  the ${DS_NAMES[$tb_j]} sandbox has no $SB_TESTBED/$tb_f — amphoractl config push"; ok=1; tb_bad=1
             else
               case ",$tb_opts," in
                 *,ro,*) ;;
@@ -325,31 +318,33 @@ cmd_doctor() {
             fi
             tb_j=$((tb_j + 1))
           done
-          if [ "$tb_bad" = 0 ] && [ -n "$tb_dind" ] && [ "$tb_dind" = "$tb_mac" ]; then
-            if [ "${#DS_IDS[@]}" -gt 0 ]; then
-              c_grn "  $SB_TESTBED/$tb_f — as on the Mac, read-only, 0400 and the sandbox user's"
-            else
-              c_grn "  $SB_TESTBED/$tb_f — in dind as on the Mac (no sandbox running to check)"
-            fi
-          fi
         done
+        tb_j=0
+        while [ "$tb_j" -lt "${#DS_IDS[@]}" ]; do tb_seen="$tb_seen, ${DS_NAMES[$tb_j]}"; tb_j=$((tb_j + 1)); done
       fi
-      # The key's body, without its first line (the header and public key) and END, so a
-      # match is the private half. -f from a process substitution: never on a command line.
-      local tb_snap tb_a tb_n tb_hit=""
+      # The key's body without its first line (the header and public key) and END, so a
+      # match is the private half. Held in a variable and given to grep by -f, never argv.
+      tb_pat="$(podman secret inspect --showsecret --format '{{.SecretData}}' testbed_id_ed25519 2>/dev/null \
+                | awk 'NR > 2 && !/^-----/ && length($0) > 20' || true)"
       tb_snap="$(ls -1d "$BACKUP_DIR"/[0-9]* 2>/dev/null | sort | tail -1 || true)"
-      if [ -n "$tb_snap" ] && [ -n "$(awk 'NR > 2 && !/^-----/ && length($0) > 20 { print "y"; exit }' \
-                                       "$TESTBED_HOST/id_ed25519" 2>/dev/null)" ]; then
+      if [ -n "$tb_snap" ] && [ -n "$tb_pat" ]; then
         for tb_a in "$tb_snap"/*.tgz; do
           [ -f "$tb_a" ] || continue
-          tb_n="$(gzip -dc "$tb_a" 2>/dev/null | grep -c -F -f <(awk 'NR > 2 && !/^-----/ && length($0) > 20' \
-                    "$TESTBED_HOST/id_ed25519") || true)"
+          tb_n="$(gzip -dc "$tb_a" 2>/dev/null | grep -c -F -f <(printf '%s\n' "$tb_pat") || true)"
           if [ "${tb_n:-0}" != 0 ]; then tb_hit="$tb_hit $(basename "$tb_a")"; fi
         done
         if [ -n "$tb_hit" ]; then
-          c_red "  the test-bed key is in snapshot $(basename "$tb_snap"):$tb_hit — delete that snapshot"; ok=1
+          c_red "  the test-bed key is in snapshot $(basename "$tb_snap"):$tb_hit — delete that snapshot"; ok=1; tb_bad=1
         else
-          c_grn "  the key is in no archive of snapshot $(basename "$tb_snap")"
+          tb_note="; in no archive of snapshot $(basename "$tb_snap")"
+        fi
+      fi
+      tb_pat=""
+      if [ "$tb_bad" = 0 ]; then
+        if [ -n "$tb_seen" ]; then
+          c_grn "  stored; read-only at $SB_TESTBED in sandbox ${tb_seen#, }$tb_note"
+        else
+          c_grn "  stored and in dind (no sandbox running to check)$tb_note"
         fi
       fi
     fi

@@ -34,13 +34,11 @@ WORKSPACE_HOST="${AMPHORA_WORKSPACE:-$RUNTIME_DIR/projects}"   # -> /projects
 SANDBOX_HOST_PORTS="${AMPHORA_SANDBOX_HOST_PORTS:-}"
 
 # What the sandbox needs to use those ports: a test bed's SSH key, ssh config and
-# known_hosts, kept on the Mac in this folder (700) and read by `up` while
-# AMPHORA_SANDBOX_HOST_PORTS is set and the folder exists. They cross as podman secrets
-# mounted into dind, not as a bind, so the folder needs no machine share, and they never
-# enter hermes-data or a snapshot. The sandbox sees them read-only at /mounts/testbed,
-# owned by the sandbox user, mode 0400, so the agent can use the key and cannot change
-# which host it trusts.
-TESTBED_HOST="$RUNTIME_DIR/testbed"
+# known_hosts, stored by `secrets set testbed` as podman secrets and kept nowhere else.
+# While AMPHORA_SANDBOX_HOST_PORTS is set they are mounted into dind, never bound from the
+# Mac, so nothing needs a machine share and they never enter hermes-data or a snapshot.
+# The sandbox sees them read-only at /mounts/testbed, owned by the sandbox user, mode
+# 0400, so the agent can use the key and cannot change which host it trusts.
 SB_TESTBED="$SB_MOUNTS/testbed"
 TESTBED_FILES="id_ed25519 known_hosts config"   # each one the podman secret testbed_<file>
 

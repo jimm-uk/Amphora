@@ -239,7 +239,6 @@
 # (host.containers.internal): for example a test bed's SSH. Empty (the default): none.
 # Space-separated, 1024-65535, never the dashboard's or the Matrix server's port. Every
 # profile's sandbox gets each port; whoever holds the key decides who logs in. While it is
-# set, the files in <runtime>/testbed (id_ed25519, known_hosts, config), if that folder
-# exists, reach the sandbox read-only at /mounts/testbed as podman secrets: no machine
-# share. Takes effect at the next `up`. README, "Using a test bed".
+# set, the key, ssh config and known_hosts stored by `amphoractl secrets set testbed`
+# (podman secrets) reach the sandbox read-only at /mounts/testbed: no machine share. Takes effect at the next `up`. README, "Using a test bed".
 #AMPHORA_SANDBOX_HOST_PORTS="2222"

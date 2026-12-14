@@ -8,6 +8,7 @@
 secret_set_names() {
   printf 'openrouter dashboard'
   if email_enabled; then printf ' email'; fi
+  if [ -n "$SANDBOX_HOST_PORTS" ]; then printf ' testbed'; fi
   # shellcheck disable=SC2046  # one word per key name
   if profiles_enabled; then printf ' %s' $(profile_key_names); fi
   printf '\n'
@@ -100,6 +101,7 @@ cmd_secrets() {
         openrouter|openrouter_api_key) secret_set_openrouter ;;
         dashboard) secret_set_dashboard ;;
         email|"$SECRET_EMAIL") email_secret_set ;;
+        testbed) secret_set_testbed ;;
         profiles) profile_secrets_set all ;;   # every profile key, Enter keeping each
         *)
           s="$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')"
@@ -278,34 +280,45 @@ host_ports_check() {
   return "$bad"
 }
 
-# The test bed's key, config and known_hosts (TESTBED_HOST): on while ports are listed and
-# the folder exists. Ports without the folder are allowed, for a service that needs no key.
-testbed_enabled() { [ -n "$SANDBOX_HOST_PORTS" ] && [ -d "$TESTBED_HOST" ]; }
+# The test bed's key, config and known_hosts: podman secrets testbed_<file>, stored by
+# `secrets set testbed` and nowhere else. On while ports are listed and all three are
+# stored; ports without them are allowed, for a service that needs no key.
+testbed_stored() {
+  local f
+  for f in $TESTBED_FILES; do secret_exists "testbed_$f" || return 1; done
+}
+testbed_enabled() { [ -n "$SANDBOX_HOST_PORTS" ] && testbed_stored; }
 
-# Every file present and non-empty; run before the old dind goes.
+# Some stored and not all is a half-made change; run before the old dind goes.
 testbed_check() {
-  testbed_enabled || return 0
-  local f bad=0
+  [ -n "$SANDBOX_HOST_PORTS" ] || return 0
+  local f have=0 n=0
   for f in $TESTBED_FILES; do
-    if [ ! -s "$TESTBED_HOST/$f" ]; then
-      c_red "  $TESTBED_HOST/$f is missing or empty (README, \"Using a test bed\")"; bad=1
-    fi
+    n=$((n + 1))
+    if secret_exists "testbed_$f"; then have=$((have + 1)); fi
   done
-  return "$bad"
+  if [ "$have" -gt 0 ] && [ "$have" -lt "$n" ]; then
+    c_red "  only $have of the $n test-bed secrets are stored — amphoractl secrets set testbed"
+    return 1
+  fi
+  return 0
 }
 
-# Each file as the podman secret testbed_<file>, replaced at every start so an edit on the
-# Mac takes effect at the next `up`; removed when the feature is off, so no key lingers in
-# the VM's secret store. Run after the old dind has gone, which is what holds them.
-testbed_secrets_sync() {
-  local f
+# `secrets set testbed`: the three files, read once from a folder you name and stored as
+# podman secrets. The folder is not kept or read again: delete it afterwards if you like.
+secret_set_testbed() {
+  [ -n "$SANDBOX_HOST_PORTS" ] || c_ylw "  AMPHORA_SANDBOX_HOST_PORTS is not set: stored, but not used until it is"
+  local dir f
+  read -r -p "Folder holding ${TESTBED_FILES// /, }: " dir
+  dir="${dir/#\~/$HOME}"
   for f in $TESTBED_FILES; do
-    if testbed_enabled; then
-      podman secret create --replace "testbed_$f" "$TESTBED_HOST/$f" >/dev/null || return 1
-    else
-      podman secret rm "testbed_$f" >/dev/null 2>&1 || true
-    fi
+    [ -s "$dir/$f" ] || die "$dir/$f is missing or empty — nothing stored"
   done
+  for f in $TESTBED_FILES; do
+    podman secret create --replace "testbed_$f" "$dir/$f" >/dev/null || die "could not store testbed_$f"
+  done
+  c_grn "  test-bed key, config and known_hosts stored as podman secrets (testbed_*)"
+  info "  $dir is not read again: delete it if you like"
 }
 
 # dind's half: each secret mounted at /mounts/testbed/<file>, owned by the sandbox user
@@ -339,7 +352,6 @@ start_dind() {
   fi
 
   podman rm -f "$C_DIND" >/dev/null 2>&1 || true
-  testbed_secrets_sync || { c_red "  could not store the test-bed files as podman secrets"; return 1; }
   build_testbed_args
 
   # Extra folders from etc/mounts, on the same footing. This is the first of the two

@@ -309,8 +309,8 @@ localhost becomes reachable.
 1. On the test bed's side, make a user for the agent with a key of its own, and get the
    test bed's `known_hosts` line, for `127.0.0.1` and its port. Keep the private key
    outside every folder another agent or VM can read.
-2. Make `<runtime>/testbed` (mode 700) and put three files in it: the private key
-   `id_ed25519`, the `known_hosts` line rewritten for the gateway's name
+2. In a folder of your own, put three files: the private key `id_ed25519`, the
+   `known_hosts` line rewritten for the gateway's name
    (`[host.containers.internal]:<port> ssh-ed25519 …`), and `config`:
    ```
    Host testbed
@@ -322,17 +322,17 @@ localhost becomes reachable.
      UserKnownHostsFile /mounts/testbed/known_hosts
      StrictHostKeyChecking yes
    ```
-   The folder is not shared with the podman machine and needs no share: `up` reads the
-   files on the Mac and passes them to dind as podman secrets (`testbed_<file>`), so
-   they never enter Hermes' data or a snapshot.
-3. In `etc/amphora.local`, `AMPHORA_SANDBOX_HOST_PORTS="<port>"`, then `amphoractl up`.
+3. In `etc/amphora.local`, `AMPHORA_SANDBOX_HOST_PORTS="<port>"`. Then
+   `amphoractl secrets set testbed`, which asks for that folder and stores the three files
+   as podman secrets (`testbed_<file>`); the folder is not read again, so delete it if you
+   like. Then `amphoractl up`. Nothing is bound from the Mac, so no machine share is
+   needed, and the files never enter Hermes' data or a snapshot.
 4. The agent runs `ssh -F /mounts/testbed/config testbed …`. In every sandbox the three
    files are read-only, owned by the sandbox user and mode 0400. `doctor` checks that,
-   that dind holds what the Mac has, that the key is in no archive of the newest
-   snapshot, and that each listed port is reached from every sandbox while the
-   dashboard's port is still refused.
+   that the key is in no archive of the newest snapshot, and that each listed port is
+   reached from every sandbox while the dashboard's port is still refused.
 
-To change a file, edit it on the Mac and run `up` again. Without the folder, the ports
+To change them, run `secrets set testbed` again, then `up`. With none stored, the ports
 are opened and no key is handed over.
 
 Every profile's sandbox can reach a listed port; only the key decides who logs in. Tell
