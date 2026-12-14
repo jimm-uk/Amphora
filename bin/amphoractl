@@ -80,8 +80,7 @@ amphoractl — Amphora: a containerised Hermes Agent on local Podman
                     OpenRouter key, the dashboard login, the mailbox app password
                     (AMPHORA_EMAIL_ADDRESS) and the profiles' keys (etc/profiles/README.md)
     set <name>      replace one: openrouter | dashboard | email | a profile key's name
-    set testbed     make a key for a test bed (AMPHORA_SANDBOX_HOST_PORTS) and store it,
-                    its ssh config and known_hosts; prints the public key to install
+    set testbed     a new test-bed key and host-key pin (up makes the first by itself)
   secrets list|rm   what is stored, and what is missing; remove them all
   profiles login <name>   sign a profile in to a subscription provider (device code)
   up                start the inner engine and Hermes, push etc/config.yaml

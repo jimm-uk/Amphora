@@ -238,7 +238,11 @@
 # Ports on the Mac's 127.0.0.1 the agent's sandboxes may reach, through the podman gateway
 # (host.containers.internal): for example a test bed's SSH. Empty (the default): none.
 # Space-separated, 1024-65535, never the dashboard's or the Matrix server's port. Every
-# profile's sandbox gets each port; whoever holds the key decides who logs in. While it is
-# set, the key, ssh config and known_hosts that `amphoractl secrets set testbed` makes and
-# stores (podman secrets) reach the sandbox read-only at /mounts/testbed: no machine share. Takes effect at the next `up`. README, "Using a test bed".
+# profile's sandbox gets each port; whoever holds the key decides who logs in. Takes effect
+# at the next `up`. README, "Using a test bed".
 #AMPHORA_SANDBOX_HOST_PORTS="2222"
+# A test bed's SSH on the first of those ports, as this user there (its own, not an
+# admin). With it set, `up` makes a key once and prints the public half for the user's
+# authorized_keys, writes the ssh config, and pins the test bed's host key, all as podman
+# secrets; the sandbox reads them at /mounts/testbed. Unset: no key.
+#AMPHORA_TESTBED_USER="agent"

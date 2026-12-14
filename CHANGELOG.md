@@ -19,7 +19,8 @@ Changes to `amphoractl` that alter what you type. Newest first.
   command. It runs doctor, takes a snapshot, carries every podman secret across (the Matrix
   token and bot password included, which the manual procedure lost), restores, and runs `up`
   and `doctor`. README's "Replacing the machine" keeps the manual steps as a fallback.
-- **Test-bed key**: `secrets set testbed` makes an SSH key for a test bed, prints its public
-  half to install there, and stores the key, an ssh config and the test bed's known_hosts
-  line as podman secrets (`secrets set testbed <folder>` imports a key made elsewhere); with `AMPHORA_SANDBOX_HOST_PORTS` set they reach the
-  sandbox read-only at `/mounts/testbed`, with no machine share.
+- **Test bed**: set `AMPHORA_SANDBOX_HOST_PORTS` and `AMPHORA_TESTBED_USER`, and `up` makes
+  an SSH key once (printing the public half to install on the test bed), writes the ssh
+  config and pins the test bed's host key, all as podman secrets the sandbox reads at
+  `/mounts/testbed`, with no machine share. `doctor` tries a real login.
+  `secrets set testbed` makes a new key.

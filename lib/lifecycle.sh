@@ -8,7 +8,7 @@
 secret_set_names() {
   printf 'openrouter dashboard'
   if email_enabled; then printf ' email'; fi
-  if [ -n "$SANDBOX_HOST_PORTS" ]; then printf ' testbed'; fi
+  if testbed_wanted; then printf ' testbed'; fi
   # shellcheck disable=SC2046  # one word per key name
   if profiles_enabled; then printf ' %s' $(profile_key_names); fi
   printf '\n'
@@ -83,7 +83,7 @@ cmd_secrets() {
       for pair in "${SECRET_MAP[@]}"; do name="${pair%%:*}"; podman secret rm "$name" 2>/dev/null || true; done
       # Outside the map when no mailbox is configured, and it must not outlive the others.
       podman secret rm "$SECRET_EMAIL" 2>/dev/null || true
-      for name in $TESTBED_FILES; do podman secret rm "testbed_$name" 2>/dev/null || true; done
+      for name in $TESTBED_FILES public; do podman secret rm "testbed_$name" 2>/dev/null || true; done
       # The same for the profiles' keys, configured now or not.
       for name in $(profile_secret_candidates); do podman secret rm "$name" 2>/dev/null || true; done
       # Matrix's belong to its volume: the token and the bot's password are only any use
@@ -101,7 +101,7 @@ cmd_secrets() {
         openrouter|openrouter_api_key) secret_set_openrouter ;;
         dashboard) secret_set_dashboard ;;
         email|"$SECRET_EMAIL") email_secret_set ;;
-        testbed) secret_set_testbed "${3:-}"; return 0 ;;
+        testbed) secret_set_testbed; return 0 ;;
         profiles) profile_secrets_set all ;;   # every profile key, Enter keeping each
         *)
           s="$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')"
@@ -280,116 +280,105 @@ host_ports_check() {
   return "$bad"
 }
 
-# The test bed's key, config and known_hosts: podman secrets testbed_<file>, stored by
-# `secrets set testbed` and nowhere else. On while ports are listed and all three are
-# stored; ports without them are allowed, for a service that needs no key.
+# The test bed: AMPHORA_SANDBOX_HOST_PORTS opens the port, AMPHORA_TESTBED_USER names the
+# account there, and `up` does the rest (testbed_ensure): a key made once, an ssh config
+# written from the settings every time, and the test bed's host key scanned once and
+# pinned. All three are podman secrets testbed_<file> and nowhere else; the public half
+# is kept as testbed_public, never mounted, for doctor to print. No key is ever made again
+# by itself: a new one would have to be installed on the test bed again.
+testbed_wanted() { [ -n "$SANDBOX_HOST_PORTS" ] && [ -n "$TESTBED_USER" ]; }
 testbed_stored() {
   local f
   for f in $TESTBED_FILES; do secret_exists "testbed_$f" || return 1; done
 }
-testbed_enabled() { [ -n "$SANDBOX_HOST_PORTS" ] && testbed_stored; }
+testbed_enabled() { testbed_wanted && testbed_stored; }
 
-# Some stored and not all is a half-made change; run before the old dind goes.
+# Before the old dind goes: settings that would make a config ssh refuses.
 testbed_check() {
-  [ -n "$SANDBOX_HOST_PORTS" ] || return 0
-  local f have=0 n=0
-  for f in $TESTBED_FILES; do
-    n=$((n + 1))
-    if secret_exists "testbed_$f"; then have=$((have + 1)); fi
-  done
-  if [ "$have" -gt 0 ] && [ "$have" -lt "$n" ]; then
-    c_red "  only $have of the $n test-bed secrets are stored — amphoractl secrets set testbed"
-    return 1
-  fi
+  testbed_wanted || return 0
+  case "$TESTBED_USER" in
+    -*|*[!A-Za-z0-9._-]*) c_red "  AMPHORA_TESTBED_USER: '$TESTBED_USER' is not a user name"; return 1 ;;
+  esac
   return 0
 }
 
-# `secrets set testbed`: the key pair is made here, so no private key passes through
-# your hands. The private half goes straight into podman's store from a folder of the
-# runtime folder (700; its root is never shared), deleted at once; the public half is
-# printed for the test bed's authorized_keys. The ssh config is written from the settings
-# and the test bed's user, and the known_hosts line you paste is rewritten for the
-# gateway's name. `secrets set testbed <folder>` stores a folder's three files instead,
-# for a key made elsewhere. Running it again makes a new key: that is how to rotate one.
 TB_TMP=""
 testbed_tmp_cleanup() { if [ -n "$TB_TMP" ]; then rm -rf "$TB_TMP"; TB_TMP=""; fi; }
 
-secret_set_testbed() {
-  local dir="${1:-}" f port user line kind blob rest pub a
-  if [ -n "$dir" ]; then
-    dir="${dir/#\~/$HOME}"
-    for f in $TESTBED_FILES; do
-      [ -s "$dir/$f" ] || die "$dir/$f is missing or empty — nothing stored"
-    done
-    for f in $TESTBED_FILES; do
-      podman secret create --replace "testbed_$f" "$dir/$f" >/dev/null || die "could not store testbed_$f"
-    done
-    c_grn "  test-bed key, config and known_hosts stored as podman secrets (testbed_*)"
-    info "  $dir is not read again: delete it if you like"
+# The key pair, made with ssh-keygen in a folder of the runtime folder (700; its root is
+# never shared) that is deleted at once, so no private key is left on disk. No trap: this
+# runs inside up, and so inside promote, whose own EXIT trap must survive. A folder left
+# by an interrupted run is removed by the next. 1 on failure.
+testbed_make_key() {
+  command -v ssh-keygen >/dev/null 2>&1 || { c_red "  ssh-keygen not found"; return 1; }
+  rm -rf "$RUNTIME_DIR"/.testbed-key.*
+  TB_TMP="$(umask 077 && mktemp -d "$RUNTIME_DIR/.testbed-key.XXXXXX")" || return 1
+  if ssh-keygen -q -t ed25519 -N '' -C "amphora-sandbox" -f "$TB_TMP/id_ed25519" </dev/null \
+     && podman secret create --replace testbed_id_ed25519 "$TB_TMP/id_ed25519" >/dev/null \
+     && podman secret create --replace testbed_public "$TB_TMP/id_ed25519.pub" >/dev/null; then
+    testbed_tmp_cleanup
     return 0
   fi
-
-  [ -n "$SANDBOX_HOST_PORTS" ] || die "set AMPHORA_SANDBOX_HOST_PORTS in etc/amphora.local first: the config needs the port"
-  host_ports_check || die "fix AMPHORA_SANDBOX_HOST_PORTS first"
-  command -v ssh-keygen >/dev/null 2>&1 || die "ssh-keygen not found"
-  if testbed_stored; then
-    c_ylw "A test-bed key is stored. This makes a new one; the old one keeps working on the"
-    c_ylw "test bed until you remove its line from authorized_keys there."
-    read -r -p "Make a new key? [y/N] " a
-    [ "$a" = "y" ] || { echo "aborted — nothing changed"; return 0; }
-  fi
-
-  port="${SANDBOX_HOST_PORTS%% *}"
-  if [ "$port" != "$SANDBOX_HOST_PORTS" ]; then
-    read -r -p "Test bed's SSH port [$port] (of: $SANDBOX_HOST_PORTS): " a
-    port="${a:-$port}"
-    case " $SANDBOX_HOST_PORTS " in *" $port "*) ;; *) die "$port is not in AMPHORA_SANDBOX_HOST_PORTS" ;; esac
-  fi
-  read -r -p "User on the test bed (its own, not an admin): " user
-  case "$user" in
-    ''|-*|*[!A-Za-z0-9._-]*) die "'$user' is not a user name" ;;
-  esac
-  echo "Paste the test bed's known_hosts line for this port, as its owner gave it"
-  read -r -p "([127.0.0.1]:$port ssh-ed25519 AAAA…): " line
-  # Fields: host, key type, key, optional comment. The host is replaced: the sandbox
-  # reaches the test bed by the gateway's name, not the Mac's 127.0.0.1.
-  local host
-  read -r host kind blob rest <<EOF2
-$line
-EOF2
-  case "$host" in
-    \[*\]:"$port") ;;
-    \[*\]:*) c_ylw "  that line is for port ${host##*:}, not $port — check you have the right test bed" ;;
-  esac
-  case "$kind" in
-    ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ecdsa-sha2-nistp521|sk-*) ;;
-    *) die "that is not a known_hosts line (no key type after the host) — nothing stored" ;;
-  esac
-  case "$blob" in ''|*[!A-Za-z0-9+/=]*) die "that known_hosts line has no key — nothing stored" ;; esac
-
-  TB_TMP="$(umask 077 && mktemp -d "$RUNTIME_DIR/.testbed-key.XXXXXX")" || die "could not make a private folder"
-  trap testbed_tmp_cleanup EXIT
-  trap 'exit 130' INT TERM HUP
-  ssh-keygen -q -t ed25519 -N '' -C "amphora-sandbox" -f "$TB_TMP/id_ed25519" </dev/null \
-    || die "ssh-keygen failed — nothing stored"
-  pub="$(cat "$TB_TMP/id_ed25519.pub")"
-  podman secret create --replace testbed_id_ed25519 "$TB_TMP/id_ed25519" >/dev/null \
-    || die "could not store the key — nothing stored"
   testbed_tmp_cleanup
-  trap - EXIT INT TERM HUP
-  printf '[host.containers.internal]:%s %s %s\n' "$port" "$kind" "$blob" \
-    | podman secret create --replace testbed_known_hosts - >/dev/null || die "could not store known_hosts"
-  printf 'Host testbed\n  HostName host.containers.internal\n  Port %s\n  User %s\n  IdentityFile %s/id_ed25519\n  IdentitiesOnly yes\n  UserKnownHostsFile %s/known_hosts\n  StrictHostKeyChecking yes\n' \
-    "$port" "$user" "$SB_TESTBED" "$SB_TESTBED" \
-    | podman secret create --replace testbed_config - >/dev/null || die "could not store the ssh config"
+  return 1
+}
 
-  c_grn "  a new key, its ssh config and known_hosts stored as podman secrets (testbed_*)"
-  echo "On the test bed, add this line to $user's ~/.ssh/authorized_keys (replacing an older"
-  echo "amphora-sandbox line, if there is one):"
-  echo
-  printf '%s\n' "$pub"
-  echo
-  info "then: amphoractl up. The agent runs: ssh -F $SB_TESTBED/config testbed <command>"
+# The test bed's host key, from the Mac's own 127.0.0.1, pinned under the name the sandbox
+# uses. Trusted on first sight: the scan is of the Mac's loopback, and once pinned a change
+# makes ssh refuse (StrictHostKeyChecking), which doctor reports. 1 if nothing answered.
+testbed_pin_host() {
+  local line
+  command -v ssh-keygen >/dev/null 2>&1 || return 1
+  line="$(ssh-keyscan -T 5 -t ed25519 -p "$TESTBED_PORT" 127.0.0.1 2>/dev/null \
+          | awk '$2 == "ssh-ed25519" { print $2, $3; exit }' || true)"
+  [ -n "$line" ] || return 1
+  printf '[host.containers.internal]:%s %s\n' "$TESTBED_PORT" "$line" \
+    | podman secret create --replace testbed_known_hosts - >/dev/null
+}
+
+# The public key, for the test bed's authorized_keys.
+testbed_public_key() {
+  podman secret inspect --showsecret --format '{{.SecretData}}' testbed_public 2>/dev/null | head -1 || true
+}
+
+# Run by start_dind after the old dind has gone. $1 = rotate: a new key and a new scan.
+# Never fatal: without the three secrets, dind starts with the port alone.
+testbed_ensure() {
+  testbed_wanted || return 0
+  if [ "${1:-}" = rotate ] || ! secret_exists testbed_id_ed25519 || ! secret_exists testbed_public; then
+    if testbed_make_key; then
+      c_ylw "  a new key for the test bed. On the test bed, put this line in $TESTBED_USER's"
+      c_ylw "  ~/.ssh/authorized_keys (in place of an older amphora-sandbox line):"
+      printf '\n%s\n\n' "$(testbed_public_key)"
+    else
+      c_red "  could not make the test-bed key — the sandbox gets the port alone"; return 0
+    fi
+  fi
+  printf 'Host testbed\n  HostName host.containers.internal\n  Port %s\n  User %s\n  IdentityFile %s/id_ed25519\n  IdentitiesOnly yes\n  UserKnownHostsFile %s/known_hosts\n  StrictHostKeyChecking yes\n' \
+    "$TESTBED_PORT" "$TESTBED_USER" "$SB_TESTBED" "$SB_TESTBED" \
+    | podman secret create --replace testbed_config - >/dev/null \
+    || { c_red "  could not store the test-bed ssh config"; return 0; }
+  if [ "${1:-}" = rotate ] || ! secret_exists testbed_known_hosts; then
+    if testbed_pin_host; then
+      c_grn "  test bed's host key pinned (port $TESTBED_PORT)"
+    else
+      c_ylw "  nothing answered SSH on the Mac's port $TESTBED_PORT, so the test bed's host key is"
+      c_ylw "  not pinned and the sandbox gets no key yet. Start the test bed, then up again"
+    fi
+  fi
+}
+
+# `secrets set testbed`: rotate. A new key and a fresh host-key scan; then up.
+secret_set_testbed() {
+  testbed_wanted || die "set AMPHORA_SANDBOX_HOST_PORTS and AMPHORA_TESTBED_USER in etc/amphora.local; up then makes the key"
+  testbed_check || die "fix AMPHORA_TESTBED_USER first"
+  local a
+  c_ylw "This makes a new test-bed key and pins the test bed's host key afresh. The new key"
+  c_ylw "works only once its public half is on the test bed."
+  read -r -p "Make a new key? [y/N] " a
+  [ "$a" = "y" ] || { echo "aborted — nothing changed"; return 0; }
+  testbed_ensure rotate
+  info "then: amphoractl up"
 }
 
 # dind's half: each secret mounted at /mounts/testbed/<file>, owned by the sandbox user
@@ -423,6 +412,7 @@ start_dind() {
   fi
 
   podman rm -f "$C_DIND" >/dev/null 2>&1 || true
+  testbed_ensure
   build_testbed_args
 
   # Extra folders from etc/mounts, on the same footing. This is the first of the two

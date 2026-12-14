@@ -306,26 +306,29 @@ A profile can work on a machine elsewhere on the Mac, such as a macOS VM for Xco
 iOS Simulator, over SSH, as its own non-admin user there. Nothing else on the Mac's
 localhost becomes reachable.
 
-1. On the test bed's side, make a user for the agent (not an admin), and get the test
-   bed's `known_hosts` line for `127.0.0.1` and its port.
-2. In `etc/amphora.local`, `AMPHORA_SANDBOX_HOST_PORTS="<port>"`.
-3. `amphoractl secrets set testbed`. It asks for that user's name and the `known_hosts`
-   line, makes a new key pair, and stores the private key, an ssh config and the
-   `known_hosts` line (rewritten for `host.containers.internal`) as podman secrets
-   (`testbed_<file>`). The private key never leaves podman's store. It prints the public
-   key: add that line to the user's `~/.ssh/authorized_keys` on the test bed. Running it
-   again makes a new key, which is how to rotate one. (For a key made elsewhere,
-   `secrets set testbed <folder>` stores a folder's `id_ed25519`, `known_hosts` and
-   `config` instead.)
-4. `amphoractl up`. Nothing is bound from the Mac, so no machine share is needed, and the
-   files never enter Hermes' data or a snapshot.
-5. The agent runs `ssh -F /mounts/testbed/config testbed …`. In every sandbox the three
-   files are read-only, owned by the sandbox user and mode 0400. `doctor` checks that,
-   that the key is in no archive of the newest snapshot, and that each listed port is
-   reached from every sandbox while the dashboard's port is still refused.
+1. On the test bed, make a user for the agent (not an admin).
+2. In `etc/amphora.local`:
+   ```sh
+   AMPHORA_SANDBOX_HOST_PORTS="<port>"   # the test bed's SSH on the Mac's 127.0.0.1
+   AMPHORA_TESTBED_USER="<user>"
+   ```
+3. `amphoractl up`, with the test bed running. The first time, it makes a key pair, prints
+   the public key, and pins the test bed's host key. Put the printed line in the user's
+   `~/.ssh/authorized_keys` on the test bed. That is the only step on that side, and only
+   once.
 
-To change them, run `secrets set testbed` again, then `up`. With none stored, the ports
-are opened and no key is handed over.
+After that there is nothing to run: each `up` writes the ssh config from the settings, and
+the agent runs `ssh -F /mounts/testbed/config testbed …`. `doctor` logs in from every
+running sandbox, prints the public key again if the test bed refuses it, and checks that the
+key is read-only in the sandbox and in no snapshot.
+
+The key, the config and the pinned host key are podman secrets (`testbed_*`) and are kept
+nowhere else. Nothing is bound from the Mac, so no machine share is needed, and they never
+enter Hermes' data or a snapshot. The host key is trusted the first time `up` scans it
+(on the Mac's own 127.0.0.1); if it later changes, ssh refuses and `doctor` says so.
+`secrets set testbed` makes a new key and re-pins the host key, for rotating the key or
+after the test bed is rebuilt. Without `AMPHORA_TESTBED_USER`, the ports are opened and no
+key is handed over.
 
 Every profile's sandbox can reach a listed port; only the key decides who logs in. Tell
 the profile that should use it where the config is.

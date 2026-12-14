@@ -282,15 +282,19 @@ cmd_doctor() {
     fi
   fi
 
-  # The test bed's key (`secrets set testbed`): in dind, read-only and the sandbox user's
-  # in every running sandbox, and in no archive of the newest snapshot. One line when well.
+  # The test bed (AMPHORA_TESTBED_USER): its key in dind, read-only and the sandbox user's
+  # in every running sandbox, in no archive of the newest snapshot, and a real login from
+  # each sandbox. One line when all is well.
   if [ -n "$SANDBOX_HOST_PORTS" ]; then
-    echo "test-bed key"
-    if ! testbed_stored; then
-      testbed_check || ok=1
-      info "none stored: the sandbox gets the port(s) and no key (amphoractl secrets set testbed)"
+    echo "test bed"
+    if [ -z "$TESTBED_USER" ]; then
+      info "AMPHORA_TESTBED_USER unset: the port(s) are open and no key is handed over"
+    elif ! testbed_check; then
+      ok=1
+    elif ! testbed_stored; then
+      c_ylw "  no key or no pinned host key yet — amphoractl up (with the test bed running)"
     else
-      local tb_f tb_st tb_opts tb_j tb_bad=0 tb_seen="" tb_pat tb_snap tb_a tb_n tb_hit="" tb_note=""
+      local tb_f tb_st tb_opts tb_j tb_bad=0 tb_seen="" tb_pat tb_snap tb_a tb_n tb_hit="" tb_note="" tb_r
       if ! running "$C_DIND"; then
         c_ylw "  dind is down: not checked"; tb_bad=1
       else
@@ -319,8 +323,29 @@ cmd_doctor() {
             tb_j=$((tb_j + 1))
           done
         done
-        tb_j=0
-        while [ "$tb_j" -lt "${#DS_IDS[@]}" ]; do tb_seen="$tb_seen, ${DS_NAMES[$tb_j]}"; tb_j=$((tb_j + 1)); done
+        # A real login, the only check that covers the test bed's side too.
+        if [ "$tb_bad" = 0 ]; then
+          tb_j=0
+          while [ "$tb_j" -lt "${#DS_IDS[@]}" ]; do
+            tb_r="$(podman exec "$C_DIND" docker exec "${DS_IDS[$tb_j]}" ssh -F "$SB_TESTBED/config" \
+                      -o BatchMode=yes -o ConnectTimeout=5 testbed true </dev/null 2>&1 | tr -d '\r' || true)"
+            case "$tb_r" in
+              '') tb_seen="$tb_seen, ${DS_NAMES[$tb_j]}" ;;
+              *"Permission denied"*)
+                c_red "  the test bed refuses the key from the ${DS_NAMES[$tb_j]} sandbox. Put this line in"
+                c_red "  $TESTBED_USER's ~/.ssh/authorized_keys there:"
+                printf '\n%s\n\n' "$(testbed_public_key)"
+                ok=1; tb_bad=1 ;;
+              *"verification failed"*|*"IDENTIFICATION HAS CHANGED"*)
+                c_red "  the test bed's host key is not the pinned one. If it was rebuilt, re-pin with"
+                c_red "  amphoractl secrets set testbed; if not, find out why first"; ok=1; tb_bad=1 ;;
+              *"refused"*|*"timed out"*)
+                c_ylw "  the test bed does not answer on port $TESTBED_PORT (is it running?)"; tb_bad=1 ;;
+              *) c_red "  ssh from the ${DS_NAMES[$tb_j]} sandbox: $(printf '%s' "$tb_r" | tail -1)"; ok=1; tb_bad=1 ;;
+            esac
+            tb_j=$((tb_j + 1))
+          done
+        fi
       fi
       # The key's body without its first line (the header and public key) and END, so a
       # match is the private half. Held in a variable and given to grep by -f, never argv.
@@ -336,15 +361,15 @@ cmd_doctor() {
         if [ -n "$tb_hit" ]; then
           c_red "  the test-bed key is in snapshot $(basename "$tb_snap"):$tb_hit — delete that snapshot"; ok=1; tb_bad=1
         else
-          tb_note="; in no archive of snapshot $(basename "$tb_snap")"
+          tb_note="; key in no snapshot"
         fi
       fi
       tb_pat=""
       if [ "$tb_bad" = 0 ]; then
         if [ -n "$tb_seen" ]; then
-          c_grn "  stored; read-only at $SB_TESTBED in sandbox ${tb_seen#, }$tb_note"
+          c_grn "  $TESTBED_USER logs in from sandbox ${tb_seen#, }, key read-only$tb_note"
         else
-          c_grn "  stored and in dind (no sandbox running to check)$tb_note"
+          c_grn "  key in dind (no sandbox running to try a login)$tb_note"
         fi
       fi
     fi
