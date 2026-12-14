@@ -4,6 +4,8 @@ Changes to `amphoractl` that alter what you type. Newest first.
 
 ## 2026-12-14
 
+- **Removed `restart`** (it was `up`) and **`reset-sandbox`**: `up`, `build-sandbox` and now
+  `config push` each end with a fresh sandbox.
 - **`promote`** applies by default: what was `promote --apply` (restart what the change
   needs, copy CLAUDE.md, doctor). `promote --no-apply` is the old plain promote;
   `--apply` is still accepted.

@@ -257,8 +257,8 @@ link and each optional service, and says what to do about anything red.
 
 | When something changes | |
 |---|---|
-| `config push` | apply `etc/config.yaml` and `etc/amphora.local`; recreates Hermes |
-| `build-sandbox` · `reset-sandbox` | rebuild the agent's image; discard its container |
+| `config push` | apply `etc/config.yaml` and `etc/amphora.local`; recreates Hermes and the agent's sandbox |
+| `build-sandbox` | rebuild the agent's image and start it afresh |
 | `secrets set` · `secrets set <name>` · `secrets list\|rm` | podman's secret store: ask for whatever is missing; replace one; what is stored and missing |
 | `profiles login <name>` | sign a profile in to its subscription (Codex) |
 | `shares` | what the machine must share, what it does, and the `init` command for it |
@@ -276,8 +276,6 @@ link and each optional service, and says what to do about anything red.
 | `update --notes-read [--version <tag>]` | the same, and take the newer Hermes (stable unless a tag is named), once you have read its notes |
 | `promote` · `rollback [--data]` | move `main` to `dev` and apply it, or back (live checkout only) |
 | `nuke` | remove everything, secrets included; asks first |
-
-`restart` is another name for `up`.
 
 ---
 
@@ -926,7 +924,7 @@ By hand, should the command fail part-way: `backup`; keep each secret with
 | Hermes cannot reach the engine | `podman exec hermes docker info` gives the reason. An `x509 … not <name>` means dind's network alias is no longer `docker`. |
 | `Write denied: … outside HERMES_WRITE_SAFE_ROOT` | The path is not under `/projects` or `/mounts`, or the container predates the script (`config push`). |
 | Search returns nothing | A `403` in `logs searxng` means `json` is missing from `search.formats`. |
-| The agent's projects look empty | The machine does not share the folder (`shares`), or the sandbox is stale (`reset-sandbox`). |
+| The agent's projects look empty | The machine does not share the folder (`shares`), or the sandbox is stale (`config push`). |
 | Signal is alive but ignores someone | Their UUID is missing from `AMPHORA_SIGNAL_ALLOWED`; look for `Unauthorized user` in `logs hermes`. |
 | Element X cannot find the server | `tailscale serve status` should show `https://<server name>` → `127.0.0.1:8008`, with HTTPS on in the tailnet. Tailscale must be connected on the phone; try the `/_matrix/client/versions` page in Safari ([Matrix](#matrix), step 7). |
 | Signing in to Element on a computer, the browser says the DNS address could not be found | The browser's secure DNS cannot see tailnet names. In Brave or Chrome turn off **Use secure DNS** for the sign-in and back on afterwards. If `curl https://<server name>/_matrix/client/versions` fails in Terminal too, Tailscale is off or **Use Tailscale DNS** is unticked ([Matrix](#matrix), On a computer, too). |

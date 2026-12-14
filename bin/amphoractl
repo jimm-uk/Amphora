@@ -84,7 +84,6 @@ amphoractl — Amphora: a containerised Hermes Agent on local Podman
   profiles login <name>   sign a profile in to a subscription provider (device code)
   up                start the inner engine and Hermes, push etc/config.yaml
   down              stop and remove both containers (state kept)
-  restart
   project ls|new    list projects, or create projects/<name>
   mount ls          every directory the agent can reach, and where it comes from
     add <path> [name] [--ro]   expose a folder as /mounts/<name>
@@ -94,7 +93,7 @@ amphoractl — Amphora: a containerised Hermes Agent on local Podman
                     every secret carried across, restore, up and doctor again
   status            container state + live agent sandboxes
   logs [hermes|dind|searxng|signal|signal-relay|mail|matrix|feeds|agent]
-  config push       re-push etc/config.yaml and restart Hermes
+  config push       re-push etc/config.yaml, recreate Hermes and drop the agent's sandbox
   feeds             AI-watch sources (etc/feeds.csv) — see FEEDS.md
     ls | held [n]   per-source counts and failures; items the filter held back
     check <url> [type [pattern]]   what a candidate source parses to
@@ -126,7 +125,6 @@ amphoractl — Amphora: a containerised Hermes Agent on local Podman
                     commit and push main, then up. The stable release unless --version
                     names another tag, which is warned about and asked for
     check           compare Hermes with the stable release; changes nothing running
-  reset-sandbox     drop the agent sandbox container
   backup            snapshot the unrebuildable volumes to backups/ (stops Hermes briefly)
     ls              list snapshots
     schedule on|off|status   nightly LaunchAgent at 03:30
@@ -148,7 +146,7 @@ USAGE
 case "${1:-}" in
   doctor)         cmd_doctor ;;
   secrets)        shift; need_podman; [ "${1:-set}" = "list" ] || owner_check; cmd_secrets ${1+"$@"} ;;
-  up|restart)     need_podman; owner_check; cmd_up ;;   # up recreates everything
+  up)             need_podman; owner_check; cmd_up ;;   # up recreates everything
   down)           need_podman; owner_check; cmd_down ;;
   project)        shift; cmd_project "$@" ;;
   profiles)       shift; need_podman; owner_check; cmd_profiles ${1+"$@"} ;;
@@ -178,7 +176,6 @@ case "${1:-}" in
                   case "${1:-status}" in status|logs) ;; *) need_podman; owner_check ;; esac
                   cmd_matrix ${1+"$@"} ;;
   feeds)          shift; cmd_feeds ${1+"$@"} ;;   # owner_check inside, on push and run
-  reset-sandbox)  need_podman; owner_check; cmd_reset_sandbox ;;
   backup)         shift
                   case "${1:-run}" in ls) ;; *) need_podman; owner_check ;; esac
                   cmd_backup ${1+"$@"} ;;

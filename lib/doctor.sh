@@ -270,7 +270,7 @@ cmd_doctor() {
       done
       if [ "$sbbad" = 1 ]; then
         info "  that sandbox predates the mount, or the config never reached Hermes:"
-        info "  amphoractl config push && amphoractl reset-sandbox"
+        info "  amphoractl config push"
         ok=1
       fi
       [ -z "$sbok" ] || c_grn "  $ex_sb — $dseen entries, $ex_mode in sandbox ${sbok#, }"

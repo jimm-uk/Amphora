@@ -79,8 +79,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # Document and voice tooling that scheduled jobs depend on. The sandbox's HOME is not
-# persisted, so anything pip-installed by hand is gone after `reset-sandbox` or
-# `build-sandbox`, and a job cannot reinstall it: Hermes blocks `pip install` when no
+# persisted, so anything pip-installed by hand is gone after `up`, `config push`
+# or `build-sandbox`, and a job cannot reinstall it: Hermes blocks `pip install` when no
 # one is present to approve it. So the weekly markets PDF (weasyprint + markdown, checked
 # with pypdf or pdftotext), the bundled pdf skill (reportlab, pdfplumber) and voice
 # notes (edge-tts) are baked here. Pango, HarfBuzz and the fonts are weasyprint's

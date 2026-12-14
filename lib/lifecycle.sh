@@ -707,6 +707,9 @@ cmd_config_push() {
   refresh_signal
   start_hermes
   retire_matrix || true
+  # The sandbox's mounts are fixed when it is created, so a changed docker_volumes reaches
+  # the agent only in a new one. Hermes was just recreated, so nothing is mid-command.
+  cmd_reset_sandbox
   if check_engine_link; then c_grn "recreated"; else c_ylw "recreated, engine link down"; fi
 }
 
@@ -966,6 +969,7 @@ cmd_update_check() {
   echo "then, in the live checkout: amphoractl update --notes-read"
 }
 
+# Not a command since 2026-12-14: up, config push and build-sandbox each end with it.
 cmd_reset_sandbox() {
   need_podman
   podman exec "$C_DIND" sh -c \
