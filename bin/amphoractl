@@ -76,11 +76,11 @@ usage() {
 amphoractl — Amphora: a containerised Hermes Agent on local Podman
 
   doctor            check podman machine, mounts, secrets, connectivity
-  secrets set       store the OpenRouter key + dashboard login in podman's secret store,
-                    and the mailbox app password when AMPHORA_EMAIL_ADDRESS is set
-  secrets set email the mailbox app password alone
-  secrets set profiles  the keys the profiles in AMPHORA_PROFILES need (etc/profiles/README.md)
-  secrets list|rm
+  secrets set       ask for every secret not yet in podman's store, and nothing else: the
+                    OpenRouter key, the dashboard login, the mailbox app password
+                    (AMPHORA_EMAIL_ADDRESS) and the profiles' keys (etc/profiles/README.md)
+    set <name>      replace one: openrouter | dashboard | email | a profile key's name
+  secrets list|rm   what is stored, and what is missing; remove them all
   profiles login <name>   sign a profile in to a subscription provider (device code)
   up                start the inner engine and Hermes, push etc/config.yaml
   down              stop and remove both containers (state kept)

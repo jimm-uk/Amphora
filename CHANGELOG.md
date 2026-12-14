@@ -4,6 +4,11 @@ Changes to `amphoractl` that alter what you type. Newest first.
 
 ## 2026-12-14
 
+- **`secrets set`** asks only for what is missing, so it is safe to run any time.
+  `secrets set <name>` replaces one: `openrouter`, `dashboard`, `email`, or a profile key's
+  name (`claude_code_oauth_token`, say). `secrets list` also names what is missing.
+  `secrets set email` still works (it is now a name); `secrets set profiles`, which re-asks
+  every profile key, is kept for this release only.
 - **`machine replace`**: a new podman machine with exactly the shares `shares` lists, in one
   command. It runs doctor, takes a snapshot, carries every podman secret across (the Matrix
   token and bot password included, which the manual procedure lost), restores, and runs `up`

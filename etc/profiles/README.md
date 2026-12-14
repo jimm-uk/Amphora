@@ -23,13 +23,13 @@ has the mechanics, `THREAT-MODEL.md` the boundary. This is what goes in a folder
 Keys are never written here. Each provider a profile names, including those it inherits
 for fallbacks and auxiliary tasks, needs its key as a podman secret named after the
 variable, lower-cased: `openrouter_api_key`, `anthropic_api_key`,
-`claude_code_oauth_token`, or a custom provider's `key_env`. `amphoractl secrets set profiles` asks for each missing one, and Enter skips
-it. Every profile key is optional: a profile whose keys are not all stored is off. It is
+`claude_code_oauth_token`, or a custom provider's `key_env`. `amphoractl secrets set` asks for each missing one, and Enter skips
+it; `amphoractl secrets set <name>` replaces a stored one. Every profile key is optional: a profile whose keys are not all stored is off. It is
 not created, routed or given a key, its group's messages go to the default profile, and
 `up`, `doctor` and `config push` say so and carry on. Store the key and run `up` to turn
-it on; enter `-` for a stored key to remove it, and run `up` to turn the profile off. A
+it on; enter `-` at `secrets set <name>` for a stored key to remove it, and run `up` to turn the profile off. A
 placeholder such as `n/a` is refused, because it would turn the profile on with a key its
-provider rejects. OpenRouter's key is the default profile's own, so `secrets set` still requires it.
+provider rejects. OpenRouter's key is the default profile's own, so `up` still requires it.
 Hermes reads the keys from files under `/run/secrets` in its container, through a
 `secrets.command` helper that `config push` generates into the profile's config.
 
@@ -53,7 +53,8 @@ login is a token, not a sign-in:
 
 1. On any machine where you use Claude Code, run `claude setup-token`, sign in with the
    subscription, and copy the token it prints (it lasts a year).
-2. `amphoractl secrets set profiles`, and paste it at `CLAUDE_CODE_OAUTH_TOKEN`. An API
+2. `amphoractl secrets set`, and paste it at `CLAUDE_CODE_OAUTH_TOKEN` (to replace a stored
+   one: `amphoractl secrets set claude_code_oauth_token`). An API
    key (`sk-ant-api…`) is refused: it would bill the API, not the plan.
 3. `amphoractl up`. It fetches the plugin at one pinned commit and Claude Code's native
    binary at one pinned version (the npm registry's Linux tarball for the VM's CPU),
@@ -85,6 +86,6 @@ The account is at stake, not only the money. The plugin is marked experimental, 
 
 Adding a profile: create its group in Signal with the bot, `amphoractl signal groups` to
 add the group, add `name=<group id>` to `AMPHORA_PROFILES`, write
-`etc/profiles/<name>/config.yaml`, `amphoractl secrets set profiles`, then `amphoractl up`,
+`etc/profiles/<name>/config.yaml`, `amphoractl secrets set`, then `amphoractl up`,
 then `amphoractl profiles login <name>` if it uses a sign-in provider. `up` creates the
 profile, because the inner engine has to share its folders from the start. A change to a profile's config afterwards needs only `amphoractl config push`.

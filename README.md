@@ -259,7 +259,7 @@ link and each optional service, and says what to do about anything red.
 |---|---|
 | `config push` | apply `etc/config.yaml` and `etc/amphora.local`; recreates Hermes |
 | `build-sandbox` · `reset-sandbox` | rebuild the agent's image; discard its container |
-| `secrets set` · `secrets set email` · `secrets set profiles` · `secrets list\|rm` | podman's secret store |
+| `secrets set` · `secrets set <name>` · `secrets list\|rm` | podman's secret store: ask for whatever is missing; replace one; what is stored and missing |
 | `profiles login <name>` | sign a profile in to its subscription (Codex) |
 | `shares` | what the machine must share, what it does, and the `init` command for it |
 | `machine replace` | a new machine with exactly those shares, carrying snapshots and secrets across |
@@ -392,7 +392,7 @@ Matrix room of its own (`AMPHORA_PROFILES`), or from the terminal with `chat <pr
 direct messages and email stay on the default. Two are set up:
 `codex` runs GPT-6.2 Sol on a ChatGPT subscription (`profiles login codex`), and `claude`
 runs Opus 5.5 on a Claude subscription through Nous' experimental DirectSDK plugin, with a
-token from `claude setup-token` stored by `secrets set profiles`. Neither has fallbacks, and a
+token from `claude setup-token` stored by `secrets set`. Neither has fallbacks, and a
 profile without its key or token is simply off. Anthropic has not approved the DirectSDK
 route; read [etc/profiles/README.md](etc/profiles/README.md) before turning it on.
 
@@ -405,7 +405,10 @@ new key or a new machine.
 
 ## Secrets
 
-`secrets set` reads each value with echo off and hands it straight to `podman secret create`.
+`secrets set` asks for each secret the settings need that is not stored yet, and nothing else,
+so it is safe to run again; `secrets set <name>` replaces one (`openrouter`, `dashboard`,
+`email`, or a profile key such as `claude_code_oauth_token`), and `secrets list` shows what is
+missing. It reads each value with echo off and hands it straight to `podman secret create`.
 Podman injects them into the containers that need them at start. Nothing sensitive is written
 to the checkout, and `terminal.docker_forward_env` stays empty, so **no credential reaches the
 sandbox**. The Matrix bot's token is one more, handed to Hermes alone; the bot's password is
@@ -475,7 +478,7 @@ Hermes sends through `amphora-mail`, a small relay that refuses every other reci
 # 0. at the provider: a separate user, IMAP on, 2-step verification, an app password.
 #    Never a personal mailbox, an alias of one, or a delegation.
 $EDITOR etc/amphora.local                 # the Email block of the example
-./bin/amphoractl secrets set email
+./bin/amphoractl secrets set        # asks for the app password, as it is missing
 ./bin/amphoractl up
 ./bin/amphoractl doctor                   # logs in, and asks the relay about one listed
                                           # address and one outsider; sends nothing

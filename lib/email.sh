@@ -41,8 +41,7 @@ email_secret_set() {
   [ -n "$pw" ] || die "empty password"
   printf '%s' "$pw" | podman secret create --replace "$SECRET_EMAIL" - >/dev/null
   unset pw
-  c_grn "mailbox password stored as podman secret $SECRET_EMAIL"
-  info "amphoractl config push hands it to Hermes"
+  c_grn "  mailbox password stored as podman secret $SECRET_EMAIL"
 }
 
 # The adapter's environment as KEY=value lines, secret excluded. One source for both

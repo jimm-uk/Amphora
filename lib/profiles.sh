@@ -260,7 +260,7 @@ cmd_profiles() {
     *) die "'$n' is not in AMPHORA_PROFILES" ;;
   esac
   p="$(profile_oauth_of "$n" | head -1)"
-  [ -n "$p" ] || die "$n signs in with a key, not a login — amphoractl secrets set profiles"
+  [ -n "$p" ] || die "$n signs in with a key, not a login — amphoractl secrets set"
   running "$C_HERMES" || die "hermes is not running — amphoractl up"
   podman exec "$C_HERMES" test -d "$DATA_ROOT/profiles/$n" </dev/null >/dev/null 2>&1 \
     || die "profile $n does not exist yet — amphoractl up creates it"
@@ -395,7 +395,7 @@ profiles_check() {
     fi
     # A key in a file that is pushed into the volume is a key in every snapshot.
     if grep -Eq '^[[:space:]]*-?[[:space:]]*(api_key|key_cmd|token)[[:space:]]*:' "$f"; then
-      c_red "  profiles: etc/profiles/$n/config.yaml holds a credential — keys are podman secrets (amphoractl secrets set profiles)"
+      c_red "  profiles: etc/profiles/$n/config.yaml holds a credential — keys are podman secrets (amphoractl secrets set)"
       bad=1
     fi
     profile_keys "$n" >/dev/null || bad=1
@@ -412,7 +412,7 @@ profiles_ready() {
   local n
   for n in $(profile_names); do
     profile_ready "$n" && continue
-    c_ylw "  profile $n is off: no $(profile_missing "$n") — amphoractl secrets set profiles to turn it on"
+    c_ylw "  profile $n is off: no $(profile_missing "$n") — amphoractl secrets set to turn it on"
   done
   return 0
 }
@@ -729,52 +729,66 @@ push_profiles() {
   if [ -n "$pushed" ]; then c_grn "  profile config pushed:$pushed"; fi
 }
 
-# `secrets set profiles`: each key a profile needs, beyond the OpenRouter one `secrets set`
-# already asks for. Enter keeps a key that is already stored, and skips one that is not:
-# every profile key is optional, and a profile without its keys is simply off. "-"
-# removes a stored key; anything too short to be a key is refused rather than stored.
+# Each key a profile needs, beyond the OpenRouter one. Every profile key is optional, and
+# a profile without its keys is simply off; anything too short to be a key is refused
+# rather than stored.
+# Ask for one profile key and store it. $2 is "stored" when one is already there (Enter
+# keeps it, - removes it) or "missing" (Enter skips it). 0 when something changed.
+profile_key_ask() {
+  local s="$1" how="$2" k key
+  k="$(printf '%s' "$s" | tr '[:lower:]' '[:upper:]')"
+  if [ "$how" = stored ]; then
+    read -r -s -p "$k for profiles (Enter keeps the stored one, - removes it): " key; echo
+    [ -n "$key" ] || return 1
+    if [ "$key" = "-" ]; then
+      podman secret rm "$s" >/dev/null
+      info "  $s removed; the profiles that need it go off at the next up"
+      return 0
+    fi
+  else
+    read -r -s -p "$k for profiles (Enter to skip; the profiles that need it stay off): " key; echo
+    [ -n "$key" ] || { info "  $s skipped"; return 1; }
+  fi
+  # A Console API key bills the API, not the plan; the plugin refuses it at every turn.
+  if [ "$s" = claude_code_oauth_token ]; then
+    case "$key" in
+      sk-ant-api*) c_ylw "  $s: that is an API key — the token comes from 'claude setup-token'"; unset key; return 1 ;;
+    esac
+  fi
+  # A placeholder ("n/a") would switch the profile on with a key its provider rejects.
+  case "$key" in
+    *[[:space:]]*) c_ylw "  $s: contains whitespace — not stored"; unset key; return 1 ;;
+  esac
+  if [ "${#key}" -lt 20 ]; then
+    c_ylw "  $s: too short for an API key — not stored"; unset key; return 1
+  fi
+  printf '%s' "$key" | podman secret create --replace "$s" - >/dev/null
+  unset key
+  return 0
+}
+
+# The keys the profiles need beyond OpenRouter's, one per line, and those of them not stored.
+profile_key_names() { profile_secret_names | grep -v '^openrouter_api_key$' || true; }
+profile_keys_missing() {
+  local s
+  for s in $(profile_key_names); do secret_exists "$s" || printf '%s\n' "$s"; done
+}
+
+# $1: missing (ask only for keys not stored; `secrets set`) or all (every key, Enter
+# keeping each; `secrets set profiles`, kept as an alias for one release).
 profile_secrets_set() {
   profiles_enabled || die "AMPHORA_PROFILES is not set — nothing needs a key"
   profiles_check || die "fix AMPHORA_PROFILES and etc/profiles/ first"
-  local s k key asked=0
-  for s in $(profile_secret_names); do
-    [ "$s" = openrouter_api_key ] && continue
-    k="$(printf '%s' "$s" | tr '[:lower:]' '[:upper:]')"
+  local s changed=0
+  for s in $(profile_key_names); do
     if secret_exists "$s"; then
-      read -r -s -p "$k for profiles (Enter keeps the stored one, - removes it): " key; echo
-      [ -n "$key" ] || { asked=1; continue; }
-      if [ "$key" = "-" ]; then
-        podman secret rm "$s" >/dev/null
-        info "  $s removed; the profiles that need it go off at the next up"
-        asked=1; continue
-      fi
+      [ "${1:-all}" = all ] || continue
+      if profile_key_ask "$s" stored; then changed=1; fi
     else
-      read -r -s -p "$k for profiles (Enter to skip; the profiles that need it stay off): " key; echo
-      [ -n "$key" ] || { info "  $s skipped"; continue; }
+      if profile_key_ask "$s" missing; then changed=1; fi
     fi
-    # A Console API key bills the API, not the plan; the plugin refuses it at every turn.
-    if [ "$s" = claude_code_oauth_token ]; then
-      case "$key" in
-        sk-ant-api*) c_ylw "  $s: that is an API key — the token comes from 'claude setup-token'"; unset key; continue ;;
-      esac
-    fi
-    # A placeholder ("n/a") would switch the profile on with a key its provider rejects.
-    case "$key" in
-      *[[:space:]]*) c_ylw "  $s: contains whitespace — not stored"; unset key; continue ;;
-    esac
-    if [ "${#key}" -lt 20 ]; then
-      c_ylw "  $s: too short for an API key — not stored"; unset key; continue
-    fi
-    printf '%s' "$key" | podman secret create --replace "$s" - >/dev/null
-    unset key
-    asked=1
   done
-  if [ "$asked" = 1 ]; then
-    c_grn "profile keys stored in podman's secret store"
-    info "amphoractl config push to hand them to Hermes"
-  else
-    info "no profile needs a key beyond OpenRouter's"
-  fi
+  if [ "$changed" = 1 ]; then c_grn "profile keys stored in podman's secret store"; fi
 }
 
 # For `secrets rm` and nuke: every key a profile could have been given, configured now or not.
@@ -845,7 +859,7 @@ profiles_doctor() {
   fi
   for n in $(profile_names); do
     if ! profile_ready "$n"; then
-      c_ylw "  $n — off: no $(profile_missing "$n") (amphoractl secrets set profiles); its group and room go to the default"
+      c_ylw "  $n — off: no $(profile_missing "$n") (amphoractl secrets set); its group and room go to the default"
       continue
     fi
     # case, not | grep -q: under pipefail a match kills printf with SIGPIPE and reads as
@@ -891,7 +905,7 @@ profiles_doctor() {
     if [ -n "$envkeys" ]; then
       c_red "  $n — its .env sets: $envkeys"
       info "  a key there is plain text in the volume and every snapshot; keys are podman"
-      info "  secrets (amphoractl secrets set profiles). Remove the lines, then config push"
+      info "  secrets (amphoractl secrets set). Remove the lines, then config push"
       bad=1
     fi
     # A sign-in provider: the profile's own auth.json must exist. Its contents are never read.
@@ -927,7 +941,7 @@ CLAUDE_SUBSCRIPTION_DIRECTSDK_COMMAND=$CLAUDE_CODE_BIN
     for s in $(profile_keys "$n" 2>/dev/null); do
       s="$(profile_secret_of "$s")"
       if ! secret_exists "$s"; then
-        c_red "  $n — podman secret $s missing — amphoractl secrets set profiles"; bad=1
+        c_red "  $n — podman secret $s missing — amphoractl secrets set"; bad=1
       elif ! podman exec "$C_HERMES" test -r "$PROFILE_SECRET_DIR/$s" </dev/null >/dev/null 2>&1; then
         c_red "  $n — $PROFILE_SECRET_DIR/$s not in the container — amphoractl config push"; bad=1
       fi

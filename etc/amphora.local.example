@@ -148,7 +148,7 @@
 # A message in that group goes to the profile; direct messages and email stay on the
 # default. With Matrix on, a name alone (no =<group id>) is a profile reached only by its
 # Matrix room (AMPHORA_MATRIX_ROOMS, below); a name with a group has both. Each name needs etc/profiles/<name>/config.yaml (etc/profiles/README.md), and
-# its keys are podman secrets (amphoractl secrets set profiles: the Claude profile's is
+# its keys are podman secrets (amphoractl secrets set: the Claude profile's is
 # the token `claude setup-token` prints), or for a sign-in provider a login (amphoractl
 # profiles login <name>). A profile without its key is off. A new profile needs `up`,
 # not just `config push`, because dind has to share its folders. Unset: no profiles.

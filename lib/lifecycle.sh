@@ -3,10 +3,80 @@
 # Sourced by bin/amphoractl, never run on its own.
 
 # ----------------------------------------------------------------- secrets --
+# What `secrets set` can store, by the name you type: the OpenRouter key, the dashboard
+# login, the mailbox password when a mailbox is configured, and each key a profile needs.
+secret_set_names() {
+  printf 'openrouter dashboard'
+  if email_enabled; then printf ' email'; fi
+  # shellcheck disable=SC2046  # one word per key name
+  if profiles_enabled; then printf ' %s' $(profile_key_names); fi
+  printf '\n'
+}
+
+secret_set_openrouter() {
+  local key
+  read -r -s -p "OpenRouter API key (sk-or-...): " key; echo
+  [ -n "$key" ] || die "empty key"
+  printf '%s' "$key" | podman secret create --replace openrouter_api_key - >/dev/null
+  unset key
+  c_grn "  openrouter_api_key stored"
+}
+
+# The login, and a new session secret with it, which signs everyone out of the dashboard.
+secret_set_dashboard() {
+  local user pass
+  read -r -p "Dashboard username [admin]: " user; user="${user:-admin}"
+  read -r -s -p "Dashboard password: " pass; echo
+  [ -n "$pass" ] || die "empty password"
+  printf '%s' "$user" | podman secret create --replace hermes_dashboard_user - >/dev/null
+  printf '%s' "$pass" | podman secret create --replace hermes_dashboard_pass - >/dev/null
+  unset pass
+  openssl rand -hex 32 | tr -d '\n' | podman secret create --replace hermes_dashboard_session - >/dev/null
+  c_grn "  dashboard login stored"
+}
+
+# Every secret `secrets set` would ask for that is not stored, one per line.
+secrets_missing() {
+  local s
+  for s in openrouter_api_key hermes_dashboard_user hermes_dashboard_pass hermes_dashboard_session; do
+    secret_exists "$s" || printf '%s\n' "$s"
+  done
+  if email_enabled && ! secret_exists "$SECRET_EMAIL"; then printf '%s\n' "$SECRET_EMAIL"; fi
+  if profiles_enabled; then profile_keys_missing; fi
+}
+
+# `secrets set` with no name: ask for what is missing and nothing else, so it is safe to
+# run any time, and after `machine replace` asks nothing at all.
+secrets_set_missing() {
+  local asked=0
+  if ! secret_exists openrouter_api_key; then secret_set_openrouter; asked=1; fi
+  if ! secret_exists hermes_dashboard_user || ! secret_exists hermes_dashboard_pass; then
+    secret_set_dashboard; asked=1
+  elif ! secret_exists hermes_dashboard_session; then
+    openssl rand -hex 32 | tr -d '\n' | podman secret create hermes_dashboard_session - >/dev/null
+    asked=1
+  fi
+  if email_enabled && ! secret_exists "$SECRET_EMAIL"; then email_secret_set; asked=1; fi
+  if profiles_enabled && [ -n "$(profile_keys_missing)" ]; then profile_secrets_set missing; asked=1; fi
+  if [ "$asked" = 0 ]; then
+    c_grn "every secret is stored"
+    info "to replace one: amphoractl secrets set <name>  ($(secret_set_names | sed 's/ / | /g'))"
+  else
+    info "amphoractl up hands them to Hermes"
+  fi
+}
+
 cmd_secrets() {
   need_podman
+  local s
   case "${1:-set}" in
-    list) podman secret ls ;;
+    list)
+      podman secret ls
+      s="$(secrets_missing)"
+      if [ -n "$s" ]; then
+        c_ylw "not stored — amphoractl secrets set asks for them:"
+        printf '%s\n' "$s" | sed 's/^/  /'
+      fi ;;
     rm)
       local pair name
       for pair in "${SECRET_MAP[@]}"; do name="${pair%%:*}"; podman secret rm "$name" 2>/dev/null || true; done
@@ -25,29 +95,23 @@ cmd_secrets() {
       fi
       c_grn "secrets removed" ;;
     set)
-      if [ "${2:-}" = "email" ]; then email_secret_set; return 0; fi
-      if [ "${2:-}" = "profiles" ]; then profile_secrets_set; return 0; fi
-      [ -z "${2:-}" ] || die "usage: amphoractl secrets set [email|profiles]"
-      local key user pass
-      read -r -s -p "OpenRouter API key (sk-or-...): " key; echo
-      [ -n "$key" ] || die "empty key"
-      printf '%s' "$key" | podman secret create --replace openrouter_api_key - >/dev/null
-      unset key
-
-      read -r -p "Dashboard username [admin]: " user; user="${user:-admin}"
-      printf '%s' "$user" | podman secret create --replace hermes_dashboard_user - >/dev/null
-
-      read -r -s -p "Dashboard password: " pass; echo
-      [ -n "$pass" ] || die "empty password"
-      printf '%s' "$pass" | podman secret create --replace hermes_dashboard_pass - >/dev/null
-      unset pass
-
-      openssl rand -hex 32 | tr -d '\n' | podman secret create --replace hermes_dashboard_session - >/dev/null
-      if email_enabled; then email_secret_set; fi
-      if profiles_enabled; then profile_secrets_set; fi
-      c_grn "secrets stored in podman's secret store (not on this disk, not in git)"
-      info "re-run 'amphoractl up' to pick up changes" ;;
-    *) die "usage: amphoractl secrets [set [email|profiles]|list|rm]" ;;
+      case "${2:-}" in
+        "") secrets_set_missing; return 0 ;;
+        openrouter|openrouter_api_key) secret_set_openrouter ;;
+        dashboard) secret_set_dashboard ;;
+        email|"$SECRET_EMAIL") email_secret_set ;;
+        profiles) profile_secrets_set all ;;   # every profile key, Enter keeping each
+        *)
+          s="$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')"
+          case " $(secret_set_names) " in
+            *" $s "*) ;;
+            *) die "no secret called '$2' — one of: $(secret_set_names)" ;;
+          esac
+          if secret_exists "$s"; then profile_key_ask "$s" stored || true
+          else profile_key_ask "$s" missing || true; fi ;;
+      esac
+      info "amphoractl up hands it to Hermes" ;;
+    *) die "usage: amphoractl secrets [set [<name>]|list|rm]" ;;
   esac
 }
 
