@@ -145,7 +145,7 @@ cmd_shares() {
   have_podman
   ensure_runtime_dirs
   build_required_shares
-  local i=0 p t have=0 need name res="" cpus="" mem="" disk="" guessed=0 provider
+  local i=0 p t have=0 need
   if load_machine_shares; then have=1; fi
 
   echo "folders this stack binds into containers"
@@ -191,51 +191,211 @@ cmd_shares() {
     done
   fi
 
-  # Resources carried over from the current machine, so re-creating it changes the
-  # shares and nothing else. Defaults are the README's.
-  name="$MACHINE"
-  # Sized like the machine it replaces — or, before there is one, like whichever podman
-  # machine exists now, so a first `init` keeps the VM type and disk you already chose.
-  local src="$MACHINE"
-  if [ -z "$(machine_name)" ]; then
-    src="$(podman machine ls --format '{{.Name}}' 2>/dev/null | sed 's/\*$//' | head -1 || true)"
-  fi
-  if [ -n "$src" ]; then
-    res="$(podman machine inspect "$src" --format '{{.Resources.CPUs}} {{.Resources.Memory}} {{.Resources.DiskSize}}' 2>/dev/null | head -1 || true)"
-  fi
-  read -r cpus mem disk <<EOF || true
-$res
-EOF
-  case "$cpus" in ''|*[!0-9]*) cpus=4;    guessed=1 ;; esac
-  case "$mem"  in ''|*[!0-9]*) mem=8192;  guessed=1 ;; esac
-  case "$disk" in ''|*[!0-9]*) disk=60;   guessed=1 ;; esac
-  # The VM type too (applehv, libkrun): init otherwise takes the installed default.
-  # `machine ls` marks the default machine with a trailing *.
-  provider="$(podman machine ls --format '{{.Name}} {{.VMType}}' 2>/dev/null \
-    | awk -v n="${src:-$name}" '{ sub(/\*$/, "", $1) } $1 == n { print $2; exit }' || true)"
-
+  machine_init_plan
   echo
   echo "a machine sharing only those folders (source and target must be identical):"
   printf '  %spodman machine init --rootful --cpus %s --memory %s --disk-size %s \\\n' \
-    "${provider:+CONTAINERS_MACHINE_PROVIDER=$provider }" "$cpus" "$mem" "$disk"
+    "${INIT_PROVIDER:+CONTAINERS_MACHINE_PROVIDER=$INIT_PROVIDER }" "$INIT_CPUS" "$INIT_MEM" "$INIT_DISK"
   i=0
   while [ "$i" -lt "$REQ_SHARE_COUNT" ]; do
     p="${REQ_SHARES[$i]}"
     i=$((i + 1))
     printf '    --volume %q \\\n' "$p:$p"
   done
-  printf '    %s\n' "$name"
-  if [ "$guessed" = 1 ]; then
+  printf '    %s\n' "$MACHINE"
+  if [ "$INIT_GUESSED" = 1 ]; then
     c_ylw "  no podman machine to measure — check --cpus, --memory and --disk-size"
     c_ylw "  before running it"
-  elif [ "$src" != "$MACHINE" ]; then
-    info "sized like the existing machine '$src'"
+  elif [ "$INIT_SRC" != "$MACHINE" ]; then
+    info "sized like the existing machine '$INIT_SRC'"
   fi
   if [ -n "$(machine_name)" ]; then
-    info "that replaces the machine and everything in it — follow README.md,"
-    info "'Narrowing the machine's shares', which starts with a backup"
+    info "that replaces the machine and everything in it: amphoractl machine replace"
+    info "does it, with the backup, the secrets and the restore"
   else
     info "podman runs one VM at a time on macOS: stop any other podman machine first,"
     info "then start this one with: podman machine start $MACHINE"
   fi
+}
+
+# The `podman machine init` that recreates this machine sharing exactly REQ_SHARES (run
+# build_required_shares first). Resources are carried over, so re-creating it changes the
+# shares and nothing else; defaults are the README's. One source for `shares`, which
+# prints it, and `machine replace`, which runs it (machine_init_args).
+INIT_CPUS=""; INIT_MEM=""; INIT_DISK=""; INIT_PROVIDER=""; INIT_SRC=""; INIT_GUESSED=0
+machine_init_plan() {
+  local res=""
+  INIT_GUESSED=0
+  # Sized like the machine it replaces — or, before there is one, like whichever podman
+  # machine exists now, so a first `init` keeps the VM type and disk you already chose.
+  INIT_SRC="$MACHINE"
+  if [ -z "$(machine_name)" ]; then
+    INIT_SRC="$(podman machine ls --format '{{.Name}}' 2>/dev/null | sed 's/\*$//' | head -1 || true)"
+  fi
+  if [ -n "$INIT_SRC" ]; then
+    res="$(podman machine inspect "$INIT_SRC" --format '{{.Resources.CPUs}} {{.Resources.Memory}} {{.Resources.DiskSize}}' 2>/dev/null | head -1 || true)"
+  fi
+  read -r INIT_CPUS INIT_MEM INIT_DISK <<EOF || true
+$res
+EOF
+  case "$INIT_CPUS" in ''|*[!0-9]*) INIT_CPUS=4;    INIT_GUESSED=1 ;; esac
+  case "$INIT_MEM"  in ''|*[!0-9]*) INIT_MEM=8192;  INIT_GUESSED=1 ;; esac
+  case "$INIT_DISK" in ''|*[!0-9]*) INIT_DISK=60;   INIT_GUESSED=1 ;; esac
+  # The VM type too (applehv, libkrun): init otherwise takes the installed default.
+  # `machine ls` marks the default machine with a trailing *.
+  INIT_PROVIDER="$(podman machine ls --format '{{.Name}} {{.VMType}}' 2>/dev/null \
+    | awk -v n="${INIT_SRC:-$MACHINE}" '{ sub(/\*$/, "", $1) } $1 == n { print $2; exit }' || true)"
+}
+
+# The same plan as arguments to `podman machine init`.
+INIT_ARGS=()
+machine_init_args() {
+  local i=0
+  INIT_ARGS=(--rootful --cpus "$INIT_CPUS" --memory "$INIT_MEM" --disk-size "$INIT_DISK")
+  while [ "$i" -lt "$REQ_SHARE_COUNT" ]; do
+    INIT_ARGS+=(--volume "${REQ_SHARES[$i]}:${REQ_SHARES[$i]}")
+    i=$((i + 1))
+  done
+  INIT_ARGS+=("$MACHINE")
+}
+
+# ---------------------------------------------------------- machine replace --
+# README's "Replacing the machine" as one command: a new machine with exactly the shares
+# `shares` lists, and everything carried across that can be. The volumes cross by
+# snapshot. Podman's secret store goes with the machine, so every secret in it is read
+# out first into a folder of the runtime folder (700, outside every share; the runtime
+# root is never shared) and created again on the new machine. The whole store, not a
+# list: the machine is Amphora's alone, and a list would miss the next feature's secret.
+# The folder is removed once the secrets are back, or if the old machine was never
+# touched; if the run stops in between, it is kept and named, because it is then the
+# only copy.
+MR_DIR=""; MR_KEEP=0
+machine_replace_cleanup() {
+  if [ -n "$MR_DIR" ] && [ -d "$MR_DIR" ]; then
+    if [ "$MR_KEEP" = 1 ]; then
+      c_red "the secrets of the old machine are in $MR_DIR — the only copy."
+      info "  once the new machine runs: for each file there,"
+      info "  podman secret create <file name> <file>; then rm -rf it"
+    else
+      rm -rf "$MR_DIR"
+    fi
+  fi
+}
+
+cmd_machine_replace() {
+  local a snap found v n names count=0 got=0 i canon bad=0
+
+  [ -n "$(machine_name)" ] || die "no podman machine '$MACHINE' to replace — amphoractl shares prints the init for a first one"
+  machine_running || die "the machine is not running — podman machine start $MACHINE"
+
+  echo "== doctor"
+  if ! cmd_doctor; then
+    c_ylw "doctor reported failures above. A replacement fixes the shares and nothing else."
+    read -r -p "Replace the machine anyway? [y/N] " a
+    [ "$a" = "y" ] || { echo "aborted"; return 0; }
+  fi
+
+  # The secrets' folder must be invisible to the VM, which a share would make it.
+  load_machine_shares || die "could not read the machine's shares"
+  canon="$(cd "$RUNTIME_DIR" && pwd -P)"
+  if under_share "$canon"; then
+    die "the runtime folder $canon is inside a machine share, so the secrets cannot be kept there safely"
+  fi
+
+  echo "== backup"
+  LAST_SNAPSHOT=""
+  cmd_backup run
+  [ -n "${LAST_SNAPSHOT:-}" ] || die "no snapshot was taken — nothing changed"
+  snap="$BACKUP_DIR/$LAST_SNAPSHOT"
+  found=""
+  for v in $BACKUP_VOLS; do
+    if snapshot_archive "$snap" "$v" >/dev/null; then found="$found $v"; fi
+  done
+  case " $found " in *" $VOL_DATA "*) ;; *) die "snapshot $LAST_SNAPSHOT has no $VOL_DATA — nothing changed" ;; esac
+
+  build_required_shares
+  machine_init_plan
+  machine_init_args
+  names="$(podman secret ls --format '{{.Name}}' 2>/dev/null | sort || true)"
+  for n in $names; do count=$((count + 1)); done
+
+  echo
+  c_ylw "This deletes the podman machine '$MACHINE' and everything in it, and makes a new one:"
+  printf '  %spodman machine init' "${INIT_PROVIDER:+CONTAINERS_MACHINE_PROVIDER=$INIT_PROVIDER }"
+  printf ' %q' "${INIT_ARGS[@]}"; printf '\n'
+  info "then restores snapshot $LAST_SNAPSHOT (${found# }), carries $count secret(s)"
+  info "across, and runs up and doctor."
+  if [ "$INIT_GUESSED" = 1 ]; then c_ylw "  could not measure the machine: those are default sizes"; fi
+  read -r -p "Replace the machine? [y/N] " a
+  [ "$a" = "y" ] || { echo "aborted — nothing changed (snapshot $LAST_SNAPSHOT kept)"; return 0; }
+
+  echo "== secrets out"
+  MR_DIR="$(umask 077 && mktemp -d "$RUNTIME_DIR/.machine-replace.XXXXXX")" || die "could not make a folder for the secrets"
+  chmod 700 "$MR_DIR"
+  trap machine_replace_cleanup EXIT
+  trap 'exit 130' INT TERM HUP
+  for n in $names; do
+    case "$n" in */*|.*|'') die "unexpected secret name '$n' — nothing changed" ;; esac
+    # The template prints one newline after the value; the sentinel keeps a value's own
+    # trailing newlines, which command substitution would otherwise strip with it.
+    v="$(podman secret inspect --showsecret --format '{{.SecretData}}' "$n" 2>/dev/null && printf x)" || true
+    case "$v" in *x) ;; *) die "could not read secret $n — nothing changed" ;; esac
+    v="${v%x}"; v="${v%$'\n'}"
+    [ -n "$v" ] || c_ylw "  $n is empty"
+    (umask 077 && printf '%s' "$v" > "$MR_DIR/$n") || die "could not write secret $n — nothing changed"
+    got=$((got + 1))
+  done
+  v=""
+  [ "$got" = "$count" ] || die "read $got of $count secrets — nothing changed"
+  c_grn "  $got secret(s) kept in $MR_DIR"
+
+  echo "== the machine"
+  MR_KEEP=1
+  cmd_down
+  podman machine stop "$MACHINE" >/dev/null 2>&1 || true
+  podman machine rm -f "$MACHINE" || die "podman machine rm failed"
+  if [ -n "$INIT_PROVIDER" ]; then
+    CONTAINERS_MACHINE_PROVIDER="$INIT_PROVIDER" podman machine init "${INIT_ARGS[@]}" || die "podman machine init failed"
+  else
+    podman machine init "${INIT_ARGS[@]}" || die "podman machine init failed"
+  fi
+  podman machine start "$MACHINE" || die "podman machine start failed"
+
+  MACHINE_SHARES_READ=0
+  load_machine_shares || die "could not read the new machine's shares"
+  i=0
+  while [ "$i" -lt "$REQ_SHARE_COUNT" ]; do
+    if under_share "${REQ_SHARES[$i]}"; then c_grn "  shared: ${REQ_SHARES[$i]}"
+    else c_red "  not shared: ${REQ_SHARES[$i]}"; bad=1; fi
+    i=$((i + 1))
+  done
+  [ "$bad" = 0 ] || die "the new machine lacks a share"
+
+  echo "== secrets in"
+  for n in $names; do
+    podman secret create "$n" "$MR_DIR/$n" >/dev/null || die "could not create secret $n"
+  done
+  MR_KEEP=0
+  machine_replace_cleanup
+  MR_DIR=""
+  trap - EXIT INT TERM HUP
+  c_grn "  $count secret(s) carried across; the folder is gone"
+
+  echo "== restore $LAST_SNAPSHOT"
+  restore_snapshot "$snap" "$found" || die "restore incomplete — run: amphoractl restore $LAST_SNAPSHOT"
+  echo "== up"
+  cmd_up
+  echo "== doctor"
+  cmd_doctor || c_ylw "doctor reported failures above"
+  c_grn "machine replaced"
+  # Sign-ins (auth.json) are kept out of snapshots on purpose (BACKUP_EXCLUDE).
+  local signin=""
+  if profiles_enabled; then
+    for n in $(profile_names); do
+      if [ -n "$(profile_oauth_of "$n" 2>/dev/null || true)" ]; then signin="$signin $n"; fi
+    done
+  fi
+  for n in $signin; do
+    info "sign-ins are not in snapshots — next: amphoractl profiles login $n"
+  done
 }

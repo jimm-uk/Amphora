@@ -90,6 +90,8 @@ amphoractl — Amphora: a containerised Hermes Agent on local Podman
     add <path> [name] [--ro]   expose a folder as /mounts/<name>
     rm <name|path>   by name, by the folder, or by its /mounts/... path
   shares            folders the podman machine must share, and how to create it
+  machine replace   a new podman machine with exactly those shares: doctor, backup,
+                    every secret carried across, restore, up and doctor again
   status            container state + live agent sandboxes
   logs [hermes|dind|searxng|signal|signal-relay|mail|matrix|feeds|agent]
   config push       re-push etc/config.yaml and restart Hermes
@@ -151,6 +153,9 @@ case "${1:-}" in
   profiles)       shift; need_podman; owner_check; cmd_profiles ${1+"$@"} ;;
   mount|volume)   shift; cmd_mount ${1+"$@"} ;;
   shares)         cmd_shares ;;
+  machine)        shift
+                  [ "${1:-}" = replace ] || die "usage: amphoractl machine replace"
+                  need_podman; owner_check; cmd_machine_replace ;;
   status)         cmd_status ;;
   logs)           shift; cmd_logs "${1:-hermes}" ;;
   config)         shift; [ "${1:-push}" = "push" ] || die "usage: amphoractl config push"

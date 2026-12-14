@@ -262,6 +262,7 @@ link and each optional service, and says what to do about anything red.
 | `secrets set` · `secrets set email` · `secrets set profiles` · `secrets list\|rm` | podman's secret store |
 | `profiles login <name>` | sign a profile in to its subscription (Codex) |
 | `shares` | what the machine must share, what it does, and the `init` command for it |
+| `machine replace` | a new machine with exactly those shares, carrying snapshots and secrets across |
 | `signal …` | `register`, `verify`, `pin`, `name`, `send`, `groups`, `status`, `logs`, `reset` |
 | `matrix …` | `init`, `rooms`, `token`, `status`, `logs`, `reset local` |
 | `feeds …` | `ls`, `held`, `check <url>`, `push`, `run`, `replay` |
@@ -863,31 +864,34 @@ One Signal account on two machines deregisters one of them.
 ## Replacing the machine
 
 Shares are fixed when the machine is created, so narrowing them, adding a folder outside them,
-or moving to a runtime folder means a new machine — and with it, fresh volumes, images and
-secrets. Snapshots carry you across:
+or moving to a runtime folder means a new machine, and with it fresh volumes, images and
+secrets. One command does it:
 
 ```sh
-./bin/amphoractl doctor && ./bin/amphoractl backup
-./bin/amphoractl backup ls               # hermes-data (and amphora-signal-data) present
-./bin/amphoractl shares                  # copy the init command it prints
-./bin/amphoractl down
-podman machine stop amphora && podman machine rm amphora   # deletes its volumes
-<the init command>
-podman machine start amphora
-./bin/amphoractl shares                  # every line green
-./bin/amphoractl secrets set             # the secret store went with the machine
-./bin/amphoractl secrets set profiles    # with profiles: their keys and the Claude token
-./bin/amphoractl restore && ./bin/amphoractl up && ./bin/amphoractl doctor
-./bin/amphoractl profiles login codex    # with profiles: sign-ins are not in snapshots
+./bin/amphoractl machine replace
 ```
 
-Sessions, memories, skills and the Signal account come back; caches, the search config, TLS
-material and the sandbox image rebuild themselves. Anything installed by hand inside the
-sandbox does not — bake it into `etc/sandbox/Containerfile`. The printed command keeps the old
-machine's CPUs, memory and disk; check the disk figure, since it can only grow.
+It runs `doctor` (and asks before going on past a failure), takes a snapshot, and shows the
+`init` it will run (the shares `shares` lists, the old machine's CPUs, memory, disk and VM
+type) and the snapshot it will restore, then asks. Only then does it read every secret in
+podman's store into a folder of the runtime folder (mode 700; the runtime folder's root is
+never shared), remove the machine, create and start the new one, check every share, create
+the secrets again, delete the folder, restore the snapshot, and run `up` and `doctor`. If it
+stops after the old machine has gone, the folder is kept and named: it is then the only copy
+of the secrets.
 
-Coming from a machine with another name, you can keep the old one stopped as a fallback until
-the new one has proved itself.
+Sessions, memories, skills, the Signal account, the Matrix server and every secret come back;
+caches, the search config, TLS material and the sandbox image rebuild themselves. Two things
+do not: anything installed by hand inside the sandbox (bake it into
+`etc/sandbox/Containerfile`), and a profile's subscription sign-in, which is kept out of
+snapshots: it ends by naming each profile that needs `profiles login <name>`. Check the disk
+figure it shows, since a disk can only grow.
+
+By hand, should the command fail part-way: `backup`; keep each secret with
+`podman secret inspect --showsecret --format '{{.SecretData}}' <name>`; `down`;
+`podman machine rm amphora`; the `init` that `shares` prints; `podman machine start amphora`;
+`shares` (every line green); recreate the secrets with `podman secret create`; `restore`;
+`up`; `doctor`.
 
 ---
 

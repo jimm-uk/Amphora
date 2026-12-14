@@ -248,8 +248,8 @@ mount_add() {
       info "not live yet — the bind is fixed when dind is created: amphoractl up" ;;
     outside)
       c_ylw "  the podman machine does not share this folder, so it cannot be bound yet"
-      info "shares are fixed when the machine is created — amphoractl shares, then"
-      info "README.md, 'Narrowing the machine's shares'. Until then 'up' skips it."
+      info "shares are fixed when the machine is created — amphoractl machine replace"
+      info "makes one that shares it. Until then 'up' skips it."
       ;;
     *)
       c_ylw "  could not ask the podman machine whether it shares this folder"
