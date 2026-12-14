@@ -293,6 +293,10 @@ cmd_doctor() {
       ok=1
     elif ! testbed_stored; then
       c_ylw "  no key or no pinned host key yet — amphoractl up (with the test bed running)"
+      if secret_exists testbed_public; then
+        info "the key for $TESTBED_USER's ~/.ssh/authorized_keys on the test bed:"
+        printf '\n%s\n\n' "$(testbed_public_key)"
+      fi
     else
       local tb_f tb_st tb_opts tb_j tb_bad=0 tb_seen="" tb_pat tb_snap tb_a tb_n tb_hit="" tb_note="" tb_r
       if ! running "$C_DIND"; then
@@ -330,7 +334,8 @@ cmd_doctor() {
             tb_r="$(podman exec "$C_DIND" docker exec "${DS_IDS[$tb_j]}" ssh -F "$SB_TESTBED/config" \
                       -o BatchMode=yes -o ConnectTimeout=5 testbed true </dev/null 2>&1 | tr -d '\r' || true)"
             case "$tb_r" in
-              '') tb_seen="$tb_seen, ${DS_NAMES[$tb_j]}" ;;
+              '') tb_seen="$tb_seen, ${DS_NAMES[$tb_j]}"
+                  mkdir -p "$(dirname "$TESTBED_OK")" && testbed_public_key > "$TESTBED_OK" ;;
               *"Permission denied"*)
                 c_red "  the test bed refuses the key from the ${DS_NAMES[$tb_j]} sandbox. Put this line in"
                 c_red "  $TESTBED_USER's ~/.ssh/authorized_keys there:"
@@ -370,6 +375,11 @@ cmd_doctor() {
           c_grn "  $TESTBED_USER logs in from sandbox ${tb_seen#, }, key read-only$tb_note"
         else
           c_grn "  key in dind (no sandbox running to try a login)$tb_note"
+          if [ "$(cat "$TESTBED_OK" 2>/dev/null || true)" != "$(testbed_public_key)" ]; then
+            info "no login seen with this key yet. It goes in $TESTBED_USER's ~/.ssh/authorized_keys:"
+            printf '\n%s\n\n' "$(testbed_public_key)"
+            info "then ask the agent for any command, and run doctor again"
+          fi
         fi
       fi
     fi

@@ -368,6 +368,23 @@ testbed_ensure() {
   fi
 }
 
+# The closing lines of `up`, while doctor has not yet seen this key log in.
+testbed_reminder() {
+  testbed_wanted || return 0
+  local pub
+  pub="$(testbed_public_key)"
+  [ -n "$pub" ] || return 0
+  [ "$(cat "$TESTBED_OK" 2>/dev/null || true)" = "$pub" ] && return 0
+  echo
+  c_ylw "test bed: put this line in $TESTBED_USER's ~/.ssh/authorized_keys on the test bed"
+  c_ylw "(replacing an older amphora-sandbox line), then ask the agent for any command and"
+  c_ylw "run amphoractl doctor. This reminder stops once doctor has seen the key log in."
+  printf '\n%s\n' "$pub"
+  if ! secret_exists testbed_known_hosts; then
+    c_ylw "Its host key is not pinned yet either: start the test bed, then up again."
+  fi
+}
+
 # `secrets set testbed`: rotate. A new key and a fresh host-key scan; then up.
 secret_set_testbed() {
   testbed_wanted || die "set AMPHORA_SANDBOX_HOST_PORTS and AMPHORA_TESTBED_USER in etc/amphora.local; up then makes the key"
@@ -751,6 +768,7 @@ cmd_up() {
   if email_enabled; then info "email      $EMAIL_ACCOUNT — amphoractl doctor"; fi
   if matrix_enabled; then info "matrix     https://$MATRIX_SERVER through tailscale serve — amphoractl matrix status"; fi
   if [ "$feeds_ok" = 0 ]; then c_ylw "feeds      NOT started — see the error above, then: amphoractl feeds push"; fi
+  testbed_reminder
 }
 
 cmd_down() {

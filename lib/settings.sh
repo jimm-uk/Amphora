@@ -42,6 +42,9 @@ SANDBOX_HOST_PORTS="${AMPHORA_SANDBOX_HOST_PORTS:-}"
 # 0400, so the agent can use the key and cannot change which host it trusts.
 TESTBED_USER="${AMPHORA_TESTBED_USER:-}"
 TESTBED_PORT="${SANDBOX_HOST_PORTS%% *}"
+# The public key doctor last saw log in. Until it matches the stored key, `up` ends by
+# repeating that key, so the one manual step cannot scroll past unnoticed.
+TESTBED_OK="$RUNTIME_DIR/logs/testbed-login"
 SB_TESTBED="$SB_MOUNTS/testbed"
 TESTBED_FILES="id_ed25519 known_hosts config"   # each one the podman secret testbed_<file>
 
