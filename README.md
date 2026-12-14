@@ -308,14 +308,11 @@ iOS Simulator, over SSH, as its own non-admin user there. Nothing else on the Ma
 localhost becomes reachable.
 
 1. On the test bed's side, make a user for the agent with a key of its own, and get the
-   test bed's `known_hosts` line, for `127.0.0.1` and its port.
-2. In `etc/amphora.local`, `AMPHORA_SANDBOX_HOST_PORTS="<port>"`. That also gives the
-   agent `<runtime>/testbed`, read-only, at `/mounts/testbed`; `shares` creates the folder
-   (mode 700) and includes it, so a machine made before needs
-   [replacing](#replacing-the-machine).
-3. Put three files in `<runtime>/testbed`: the private key `id_ed25519` (mode 600), the
-   `known_hosts` line rewritten for the gateway's name
-   (`[host.containers.internal]:<port> ssh-ed25519 …`), and `config`:
+   test bed's `known_hosts` line, for `127.0.0.1` and its port. Keep the private key
+   outside every folder another agent or VM can read.
+2. Put the key, the `known_hosts` line and an ssh config in a folder of their own, give it
+   to the agent read-only (`mount add <folder> testbed --ro`; it must be in the machine's
+   shares) and keep the key at mode 600:
    ```
    Host testbed
      HostName host.containers.internal
@@ -326,9 +323,11 @@ localhost becomes reachable.
      UserKnownHostsFile /mounts/testbed/known_hosts
      StrictHostKeyChecking yes
    ```
-4. `amphoractl up` (and `build-sandbox` once, for the ssh client). The agent runs
-   `ssh -F /mounts/testbed/config testbed …`. `doctor` shows `/mounts/testbed` read-only,
-   each listed port reached from every sandbox, and the dashboard's port still refused.
+   with the `known_hosts` line rewritten for that name: `[host.containers.internal]:<port> ssh-ed25519 …`.
+3. In `etc/amphora.local`, `AMPHORA_SANDBOX_HOST_PORTS="<port>"`, then `amphoractl up`
+   (and `build-sandbox` once, for the ssh client).
+4. The agent runs `ssh -F /mounts/testbed/config testbed …`. `doctor` shows each listed
+   port reached from every sandbox, and the dashboard's port still refused.
 
 Every profile's sandbox can reach a listed port; only the key decides who logs in. Tell
 the profile that should use it where the config is.

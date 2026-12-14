@@ -46,13 +46,6 @@ WRITE_SAFE_ROOT="$SB_PROJECTS:$SB_MOUNTS:/opt/data"
 OUTBOX_HOST="${AMPHORA_OUTBOX:-$RUNTIME_DIR/outbox}"            # -> /mounts/outbox
 SB_OUTBOX="$SB_MOUNTS/outbox"
 
-# What the sandbox needs to use the ports in AMPHORA_SANDBOX_HOST_PORTS: an SSH key, its
-# config and known_hosts for a test bed. A folder of the runtime folder like the outbox,
-# but read-only, so the agent can use the key and cannot change what it trusts. Bound only
-# while AMPHORA_SANDBOX_HOST_PORTS is set; otherwise there is no /mounts/testbed at all.
-TESTBED_HOST="$RUNTIME_DIR/testbed"                              # -> /mounts/testbed (ro)
-SB_TESTBED="$SB_MOUNTS/testbed"
-
 # Obsidian, entirely optional. AMPHORA_VAULT is the single switch for every part of
 # it — this bind, the sweep, and the scheduled sweep — so a machine or VM without the
 # vault turns the whole feature off by leaving one variable unset, and behaves exactly

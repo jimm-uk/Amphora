@@ -118,9 +118,6 @@ build_exposures() {
   load_mounts
   EX_HOST=("$WORKSPACE_HOST"); EX_SB=("$SB_PROJECTS"); EX_MODE=("rw")
   EX_HOST+=("$OUTBOX_HOST");   EX_SB+=("$SB_OUTBOX");  EX_MODE+=("rw")
-  if testbed_enabled; then
-    EX_HOST+=("$TESTBED_HOST"); EX_SB+=("$SB_TESTBED"); EX_MODE+=("ro")
-  fi
   if vault_kanban_enabled; then
     EX_HOST+=("$VAULT_KANBAN"); EX_SB+=("$SB_KANBAN"); EX_MODE+=("rw")
   fi
@@ -175,7 +172,7 @@ mount_source_refusal() {
 
 mount_name_ok() {
   case "$1" in
-    kanban|outbox|testbed) return 1 ;;
+    kanban|outbox) return 1 ;;
     ''|.*|-*) return 1 ;;
     *[!A-Za-z0-9._-]*) return 1 ;;
   esac
