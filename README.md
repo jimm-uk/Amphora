@@ -310,9 +310,9 @@ localhost becomes reachable.
 1. On the test bed's side, make a user for the agent with a key of its own, and get the
    test bed's `known_hosts` line, for `127.0.0.1` and its port. Keep the private key
    outside every folder another agent or VM can read.
-2. Put the key, the `known_hosts` line and an ssh config in a folder of their own, give it
-   to the agent read-only (`mount add <folder> testbed --ro`; it must be in the machine's
-   shares) and keep the key at mode 600:
+2. Make `<runtime>/testbed` (mode 700) and put three files in it: the private key
+   `id_ed25519`, the `known_hosts` line rewritten for the gateway's name
+   (`[host.containers.internal]:<port> ssh-ed25519 …`), and `config`:
    ```
    Host testbed
      HostName host.containers.internal
@@ -323,11 +323,18 @@ localhost becomes reachable.
      UserKnownHostsFile /mounts/testbed/known_hosts
      StrictHostKeyChecking yes
    ```
-   with the `known_hosts` line rewritten for that name: `[host.containers.internal]:<port> ssh-ed25519 …`.
-3. In `etc/amphora.local`, `AMPHORA_SANDBOX_HOST_PORTS="<port>"`, then `amphoractl up`
-   (and `build-sandbox` once, for the ssh client).
-4. The agent runs `ssh -F /mounts/testbed/config testbed …`. `doctor` shows each listed
-   port reached from every sandbox, and the dashboard's port still refused.
+   The folder is not shared with the podman machine and needs no share: `up` reads the
+   files on the Mac and passes them to dind as podman secrets (`testbed_<file>`), so
+   they never enter Hermes' data or a snapshot.
+3. In `etc/amphora.local`, `AMPHORA_SANDBOX_HOST_PORTS="<port>"`, then `amphoractl up`.
+4. The agent runs `ssh -F /mounts/testbed/config testbed …`. In every sandbox the three
+   files are read-only, owned by the sandbox user and mode 0400. `doctor` checks that,
+   that dind holds what the Mac has, that the key is in no archive of the newest
+   snapshot, and that each listed port is reached from every sandbox while the
+   dashboard's port is still refused.
+
+To change a file, edit it on the Mac and run `up` again. Without the folder, the ports
+are opened and no key is handed over.
 
 Every profile's sandbox can reach a listed port; only the key decides who logs in. Tell
 the profile that should use it where the config is.

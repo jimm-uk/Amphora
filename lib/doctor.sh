@@ -282,6 +282,79 @@ cmd_doctor() {
     fi
   fi
 
+  # The test bed's key: present in dind as the Mac has it, read-only and the sandbox user's
+  # own in every running sandbox, and in no archive of the newest snapshot.
+  if [ -n "$SANDBOX_HOST_PORTS" ]; then
+    echo "test-bed key"
+    if ! testbed_enabled; then
+      info "no $TESTBED_HOST: the sandbox gets the port(s) and no key (README, \"Using a test bed\")"
+    else
+      testbed_check || ok=1
+      case "$(ls -ld "$TESTBED_HOST" 2>/dev/null)" in
+        drwx------*) ;;
+        *) c_ylw "  $TESTBED_HOST can be read by other users of this Mac — chmod 700 it" ;;
+      esac
+      if running "$C_DIND"; then
+        local tb_f tb_mac tb_dind tb_st tb_opts tb_j tb_bad
+        for tb_f in $TESTBED_FILES; do
+          tb_mac="$(cksum < "$TESTBED_HOST/$tb_f" 2>/dev/null | awk '{ print $1, $2 }' || true)"
+          tb_dind="$(podman exec "$C_DIND" sh -c "cksum < '$SB_TESTBED/$tb_f'" </dev/null 2>/dev/null \
+                     | tr -d '\r' | awk '{ print $1, $2 }' || true)"
+          if [ -z "$tb_dind" ]; then
+            c_red "  $SB_TESTBED/$tb_f is not in dind — amphoractl up"; ok=1
+          elif [ "$tb_dind" != "$tb_mac" ]; then
+            c_red "  $SB_TESTBED/$tb_f in dind differs from $TESTBED_HOST/$tb_f — amphoractl up"; ok=1
+          fi
+          tb_j=0; tb_bad=0
+          while [ "$tb_j" -lt "${#DS_IDS[@]}" ]; do
+            tb_opts="$(printf '%s\n' "${DS_MOUNTS[$tb_j]}" \
+                       | awk -v want="$SB_TESTBED/$tb_f" '$2 == want { print $4 }' | tail -1 || true)"
+            tb_st="$(podman exec "$C_DIND" docker exec "${DS_IDS[$tb_j]}" \
+                       stat -c '%u %a' "$SB_TESTBED/$tb_f" </dev/null 2>/dev/null | tr -d '\r' || true)"
+            if [ -z "$tb_opts" ] || [ -z "$tb_st" ]; then
+              c_red "  ${DS_NAMES[$tb_j]} sandbox has no $SB_TESTBED/$tb_f — amphoractl up"; ok=1; tb_bad=1
+            else
+              case ",$tb_opts," in
+                *,ro,*) ;;
+                *) c_red "  $SB_TESTBED/$tb_f is writable in the ${DS_NAMES[$tb_j]} sandbox"; ok=1; tb_bad=1 ;;
+              esac
+              if [ "$tb_st" != "$HOST_UID 400" ]; then
+                c_red "  $SB_TESTBED/$tb_f in the ${DS_NAMES[$tb_j]} sandbox is owner/mode '$tb_st', not '$HOST_UID 400'"
+                ok=1; tb_bad=1
+              fi
+            fi
+            tb_j=$((tb_j + 1))
+          done
+          if [ "$tb_bad" = 0 ] && [ -n "$tb_dind" ] && [ "$tb_dind" = "$tb_mac" ]; then
+            if [ "${#DS_IDS[@]}" -gt 0 ]; then
+              c_grn "  $SB_TESTBED/$tb_f — as on the Mac, read-only, 0400 and the sandbox user's"
+            else
+              c_grn "  $SB_TESTBED/$tb_f — in dind as on the Mac (no sandbox running to check)"
+            fi
+          fi
+        done
+      fi
+      # The key's body, without its first line (the header and public key) and END, so a
+      # match is the private half. -f from a process substitution: never on a command line.
+      local tb_snap tb_a tb_n tb_hit=""
+      tb_snap="$(ls -1d "$BACKUP_DIR"/[0-9]* 2>/dev/null | sort | tail -1 || true)"
+      if [ -n "$tb_snap" ] && [ -n "$(awk 'NR > 2 && !/^-----/ && length($0) > 20 { print "y"; exit }' \
+                                       "$TESTBED_HOST/id_ed25519" 2>/dev/null)" ]; then
+        for tb_a in "$tb_snap"/*.tgz; do
+          [ -f "$tb_a" ] || continue
+          tb_n="$(gzip -dc "$tb_a" 2>/dev/null | grep -c -F -f <(awk 'NR > 2 && !/^-----/ && length($0) > 20' \
+                    "$TESTBED_HOST/id_ed25519") || true)"
+          if [ "${tb_n:-0}" != 0 ]; then tb_hit="$tb_hit $(basename "$tb_a")"; fi
+        done
+        if [ -n "$tb_hit" ]; then
+          c_red "  the test-bed key is in snapshot $(basename "$tb_snap"):$tb_hit — delete that snapshot"; ok=1
+        else
+          c_grn "  the key is in no archive of snapshot $(basename "$tb_snap")"
+        fi
+      fi
+    fi
+  fi
+
   # The agent's housekeeping, as a notice rather than a failure: none of it breaks the
   # stack. /projects/AGENTS.md asks for one folder per project, each with an AGENTS.md,
   # and nothing loose at the top; this reports where that has slipped. Hidden entries

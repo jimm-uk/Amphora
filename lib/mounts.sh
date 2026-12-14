@@ -172,7 +172,7 @@ mount_source_refusal() {
 
 mount_name_ok() {
   case "$1" in
-    kanban|outbox) return 1 ;;
+    kanban|outbox|testbed) return 1 ;;
     ''|.*|-*) return 1 ;;
     *[!A-Za-z0-9._-]*) return 1 ;;
   esac

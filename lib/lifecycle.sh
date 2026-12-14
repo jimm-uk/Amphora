@@ -12,6 +12,7 @@ cmd_secrets() {
       for pair in "${SECRET_MAP[@]}"; do name="${pair%%:*}"; podman secret rm "$name" 2>/dev/null || true; done
       # Outside the map when no mailbox is configured, and it must not outlive the others.
       podman secret rm "$SECRET_EMAIL" 2>/dev/null || true
+      for name in $TESTBED_FILES; do podman secret rm "testbed_$name" 2>/dev/null || true; done
       # The same for the profiles' keys, configured now or not.
       for name in $(profile_secret_candidates); do podman secret rm "$name" 2>/dev/null || true; done
       # Matrix's belong to its volume: the token and the bot's password are only any use
@@ -213,9 +214,54 @@ host_ports_check() {
   return "$bad"
 }
 
+# The test bed's key, config and known_hosts (TESTBED_HOST): on while ports are listed and
+# the folder exists. Ports without the folder are allowed, for a service that needs no key.
+testbed_enabled() { [ -n "$SANDBOX_HOST_PORTS" ] && [ -d "$TESTBED_HOST" ]; }
+
+# Every file present and non-empty; run before the old dind goes.
+testbed_check() {
+  testbed_enabled || return 0
+  local f bad=0
+  for f in $TESTBED_FILES; do
+    if [ ! -s "$TESTBED_HOST/$f" ]; then
+      c_red "  $TESTBED_HOST/$f is missing or empty (README, \"Using a test bed\")"; bad=1
+    fi
+  done
+  return "$bad"
+}
+
+# Each file as the podman secret testbed_<file>, replaced at every start so an edit on the
+# Mac takes effect at the next `up`; removed when the feature is off, so no key lingers in
+# the VM's secret store. Run after the old dind has gone, which is what holds them.
+testbed_secrets_sync() {
+  local f
+  for f in $TESTBED_FILES; do
+    if testbed_enabled; then
+      podman secret create --replace "testbed_$f" "$TESTBED_HOST/$f" >/dev/null || return 1
+    else
+      podman secret rm "testbed_$f" >/dev/null 2>&1 || true
+    fi
+  done
+}
+
+# dind's half: each secret mounted at /mounts/testbed/<file>, owned by the sandbox user
+# (dind has no user namespace, so the ids pass through to the sandbox unchanged) and
+# readable by it alone, which is what ssh asks of a private key. The sandbox's half is
+# the directory bind config_volume_block adds.
+TESTBED_ARGS=()
+build_testbed_args() {
+  TESTBED_ARGS=()
+  testbed_enabled || return 0
+  local f
+  for f in $TESTBED_FILES; do
+    TESTBED_ARGS+=(--secret "testbed_$f,type=mount,target=$SB_TESTBED/$f,uid=$HOST_UID,gid=$HOST_GID,mode=0400")
+  done
+}
+
 start_dind() {
   # Checked before the old container goes, so a bad path cannot leave dind down.
   host_ports_check || return 1
+  testbed_check || return 1
   bind_source_check "$WORKSPACE_HOST" "the projects folder" || return 1
   bind_source_check "$OUTBOX_HOST" "the outbox (AMPHORA_OUTBOX)" || return 1
 
@@ -229,6 +275,8 @@ start_dind() {
   fi
 
   podman rm -f "$C_DIND" >/dev/null 2>&1 || true
+  testbed_secrets_sync || { c_red "  could not store the test-bed files as podman secrets"; return 1; }
+  build_testbed_args
 
   # Extra folders from etc/mounts, on the same footing. This is the first of the two
   # hops; the second is the docker_volumes block push_config generates, and the two are
@@ -256,6 +304,7 @@ start_dind() {
     -v "$OUTBOX_HOST:$SB_OUTBOX" \
     ${vault_bind[@]+"${vault_bind[@]}"} \
     ${MOUNT_BIND_ARGS[@]+"${MOUNT_BIND_ARGS[@]}"} \
+    ${TESTBED_ARGS[@]+"${TESTBED_ARGS[@]}"} \
     "${DATA_MOUNT_ARGS[@]}" \
     --entrypoint /bin/sh \
     "$IMG_DIND" -c "$DIND_EGRESS_SH" amphora-dind --storage-driver overlay2 >/dev/null
@@ -416,6 +465,8 @@ config_volume_block() {
     fi
     i=$((i + 1))
   done
+  # Not an exposure: nothing on the Mac is bound, the files are secrets in dind (start_dind).
+  if testbed_enabled; then printf '    - "%s:%s:ro"\n' "$SB_TESTBED" "$SB_TESTBED"; fi
   printf '    - "%s:%s:ro"\n' "$docs" "$docs"
 }
 
