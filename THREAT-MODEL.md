@@ -43,6 +43,7 @@ route to the things that enforce its limits.
 | Matrix server state: both accounts, every room and its history, unencrypted (only when `AMPHORA_MATRIX_SERVER_NAME` is set) | `amphora-matrix-data` volume; snapshots | The record of every Matrix conversation, readable offline. Not rebuilt by `up` |
 | Matrix credentials: the bot's access token, and the bot's password kept to renew it | podman secret store; the token injected as env into `hermes` alone, the password into nothing but `amphoractl`'s one-shot login | Reading and writing the bot's rooms as the bot, and registering a pusher that forwards its messages to a public web address |
 | Test-bed key: an SSH key to a non-admin user on a test bed, with its ssh config and `known_hosts` (only when `AMPHORA_SANDBOX_HOST_PORTS` and `AMPHORA_TESTBED_USER` are set) | podman secret store alone, made by `up`; the host key trusted on first scan of the Mac's loopback, then pinned; mounted into dind and from there read-only, 0400, into every sandbox at `/mounts/testbed` | Running anything that user can on the test bed, including reaching the internet from it. Deliberately in the sandbox: the one credential there |
+| The audit record: commands the agent ran, where its sandbox connected, what the relays sent (only when `AMPHORA_AUDIT` is 1) | `<runtime>/logs/audit/` on the Mac, the copy that counts; a searchable one in the `amphora-logs-data` volume | What happened, if something does. Redacted, but command lines can still say a lot |
 | The Mac's files | The Mac's disk | Only what the machine shares is reachable from the VM |
 | The person's other accounts: personal Signal, personal mailbox | Elsewhere | Must not be involved at all |
 | Control code and its configuration: `bin/`, `lib/`, `etc/`, `tools/` | The checkout | The code that enforces every limit on the agent |
@@ -64,7 +65,11 @@ Mac (trusted)
     ├── amphora-matrix  homeserver, federation off, registration closed; on
     │                   amphora-matrix-net only, published to the Mac's 127.0.0.1
     ├── amphora-searxng search, on amphora-net
-    └── amphora-feeds   fetcher; no secrets, no network shared with the others
+    ├── amphora-feeds   fetcher; no secrets, no network shared with the others
+    ├── amphora-flows   logs connections from inside dind's network namespace (audit)
+    ├── amphora-fluentbit  reads the VM's journal, redacts, forwards (audit)
+    └── amphora-logs    the searchable record, on amphora-audit-net; behind a login on
+                        the Mac's 127.0.0.1 (audit)
 ```
 
 The boundaries the design relies on, from the outside in:
@@ -144,7 +149,8 @@ The boundaries the design relies on, from the outside in:
 | Gains root | No sudo or setuid in the image. The uid is baked in at build time | Image build |
 | Runs code in the Hermes container, beside the secrets and the engine's certs | Toolsets that execute there (`browser`, `connections`, `catalog`, `computer_use`) are disabled. A Hermes release can add another | `doctor` (live config; scripts, hooks, plugins and MCP servers) |
 | Reaches the Docker engine | dind drops what the sandbox sends to its own addresses, the engine's TLS port included; behind that, Hermes holds the dind client certs and the sandbox does not | `doctor` (compares the rules; tries the port from each running sandbox) |
-| Exfiltrates over the internet | **Not prevented.** See residual risk | — |
+| Exfiltrates over the internet | **Not prevented.** With `AMPHORA_AUDIT=1` every connection is recorded, with its address and byte counts. See residual risk | `doctor` (the recorder is in dind's network) |
+| Covers its tracks | Commands are recorded by the engine, not by Hermes, and copied every five minutes to a folder of the Mac that the machine does not share. The store is on a network dind and Hermes have no interface on, behind a login. Hostile command lines cannot stall the recorder (input capped, patterns linear) | `doctor` (runs a marked command in a sandbox and finds it in the store; network, login, folder) |
 
 ### Containers and the VM
 
@@ -177,6 +183,9 @@ The boundaries the design relies on, from the outside in:
 | **amphora-mail** | The mailbox password, any recipient | Hermes' other secrets, the agent |
 | **amphora-matrix** | Every account and room on the server, yours included, and its history; ordinary outbound network, so it can send those anywhere, and reach the Mac's loopback and the networks the Mac is on (below) | Hermes' secrets, the agent, other Matrix servers: it federates with nothing |
 | **amphora-feeds** | Write into the feed inbox (the same reach as a hostile feed), outbound requests | Secrets, other networks |
+| **amphora-flows** | dind's network settings, its egress filter included: it holds `NET_ADMIN` there. It mounts nothing and listens on nothing | Files, secrets, the engine |
+| **amphora-fluentbit** | The VM's journal, unredacted, and the store's login | Other secrets, the Mac's archive, the agent |
+| **amphora-logs** | The searchable record: read, forge or delete it | What the Mac has already copied |
 | **An allowlisted Signal or email account** | An authenticated injection channel into the agent | Beyond what the agent itself can do |
 | **Your Tailscale account** | A device in the tailnet, and so the Matrix login page | The accounts behind it, without their passwords |
 | **The Signal number's SIM** | Re-registration of the account, subject to its registration PIN | The volume's existing keys |
@@ -191,7 +200,16 @@ that has been overlooked.
   hijacked agent can send anything it can read (`/projects` and `/mounts`) to anywhere on
   it. Local addresses are filtered, the internet is not.
   `terminal.docker_network: false` would close this and break most work. Mount less, and
-  mount `--ro`, where it matters.
+  mount `--ro`, where it matters. `AMPHORA_AUDIT=1` records the connections; it blocks none.
+- **The audit record is not complete** (when `AMPHORA_AUDIT=1`). It has what Hermes asked the
+  engine to run, not what a script then does inside the sandbox, though its connections show.
+  What is piped into a command (file writes, mostly) is not recorded, nor are tools that act
+  inside Hermes (memory, skills, cron). Connections show addresses, not names, and those the
+  egress filter drops are not listed. Redaction knows common shapes of secret and can miss
+  an unusual one. Command lines stay unredacted in the VM's journal until it rotates,
+  readable by root there. Root in the VM can forge or stop new records, and alter the store,
+  but not what the Mac has copied: up to five minutes are exposed, or longer while the Mac
+  sleeps.
 - **Some tools still act in the Hermes process.** `skill_manage`, `memory`, `text_to_speech`,
   `web_extract` and cron jobs write or fetch there, within Hermes' own checks. Cron can run
   scripts from `/opt/data/scripts`, where the agent's remaining tools are not known to be able

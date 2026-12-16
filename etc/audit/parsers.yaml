@@ -1,0 +1,3 @@
+parsers:
+  - name: amphora_json
+    format: json

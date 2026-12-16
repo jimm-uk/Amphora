@@ -222,7 +222,30 @@ amphora_ipt() { # 4|6 args...
   if [ "$1" = 4 ]; then shift; iptables -t mangle "$@"; else shift; ip6tables -t mangle "$@"; fi
 }
 '
-DIND_EGRESS_SH="$DIND_EGRESS_RULES"'
+# The audit record's source for what the agent runs (lib/audit.sh), printed to dind's log as
+# JSON lines: each command the engine is asked to run and its exit code, and each sandbox
+# with its address. From the engine rather than from Hermes, so it does not depend on Hermes
+# being honest. Reconnects for ever, since the engine is not up yet when it starts.
+DIND_EVENTS_SH='
+amphora_sandboxes() {
+  for id in $(docker ps -q 2>/dev/null); do
+    docker inspect -f "{\"Type\":\"sandbox\",\"name\":{{json .Name}},\"ip\":\"{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}\"}" "$id" 2>/dev/null || true
+  done
+}
+amphora_events() {
+  while :; do
+    amphora_sandboxes
+    docker events --filter type=container --filter event=exec_create --filter event=exec_die \
+        --filter event=start --filter event=die --format "{{json .}}" 2>/dev/null |
+      while IFS= read -r line; do
+        case "$line" in *"\"Action\":\"start\""*) amphora_sandboxes ;; esac
+        printf "%s\n" "$line"
+      done
+    sleep 1
+  done
+}
+'
+DIND_EGRESS_SH="$DIND_EGRESS_RULES$DIND_EVENTS_SH"'
 set -eu
 up=$(amphora_uplink)
 [ -n "$up" ] || { echo "amphora: no default route; not starting without the egress filter" >&2; exit 1; }
@@ -244,6 +267,11 @@ for f in $(amphora_families); do
 $rules
 EOF
 done
+if [ "${AMPHORA_AUDIT:-}" = 1 ]; then
+  # Byte counts on connections, for amphora-flows. This namespace only.
+  echo 1 > /proc/sys/net/netfilter/nf_conntrack_acct || echo "amphora: no byte counts for connections" >&2
+  ( set +e; amphora_events ) &
+fi
 exec dockerd-entrypoint.sh "$@"
 '
 # For doctor, run in dind: one line per family that is not exactly as above, or "ok".
@@ -273,8 +301,8 @@ host_ports_check() {
     esac
     if [ "$p" -lt 1024 ] || [ "$p" -gt 65535 ]; then
       c_red "  AMPHORA_SANDBOX_HOST_PORTS: $p is outside 1024-65535"; bad=1
-    elif [ "$p" = "$PORT_DASH" ] || [ "$p" = "$MATRIX_PORT" ]; then
-      c_red "  AMPHORA_SANDBOX_HOST_PORTS: $p is the stack's own (dashboard or Matrix)"; bad=1
+    elif [ "$p" = "$PORT_DASH" ] || [ "$p" = "$MATRIX_PORT" ] || [ "$p" = "$AUDIT_PORT" ]; then
+      c_red "  AMPHORA_SANDBOX_HOST_PORTS: $p is the stack's own (dashboard, Matrix or audit)"; bad=1
     fi
   done
   return "$bad"
@@ -428,6 +456,7 @@ start_dind() {
     vault_bind=(-v "$VAULT_KANBAN:$SB_KANBAN")
   fi
 
+  stop_flows
   podman rm -f "$C_DIND" >/dev/null 2>&1 || true
   testbed_ensure
   build_testbed_args
@@ -452,6 +481,7 @@ start_dind() {
     --privileged \
     -e DOCKER_TLS_CERTDIR=/certs \
     -e AMPHORA_HOST_PORTS="$SANDBOX_HOST_PORTS" \
+    -e AMPHORA_AUDIT="$AUDIT" \
     -v "$VOL_CERTS:/certs" \
     -v "$VOL_DIND:/var/lib/docker" \
     -v "$WORKSPACE_HOST:$SB_PROJECTS" \
@@ -700,7 +730,7 @@ ensure_hermes_image() {
 }
 
 cmd_up() {
-  local feeds_ok=1
+  local feeds_ok=1 audit_ok=1
   need_podman
   require_secrets
   signal_check || die "fix the Signal settings in etc/amphora.local"
@@ -712,6 +742,18 @@ cmd_up() {
   start_dind
   echo "building the agent sandbox image"
   build_sandbox
+  # Optional like the feeds below, and contained the same way. Before Hermes, so that its
+  # first command is recorded.
+  if audit_enabled; then
+    echo "building and starting the audit record"
+    if ! ( start_audit ); then
+      audit_ok=0
+      c_ylw "  nothing is being recorded — carrying on without it"
+    fi
+  else
+    remove_audit
+    audit_schedule_off
+  fi
   # The sandbox container lives in the dind volume and survives down/up, so a
   # rebuilt image would be ignored until the stale container is removed.
   cmd_reset_sandbox
@@ -768,6 +810,7 @@ cmd_up() {
   if email_enabled; then info "email      $EMAIL_ACCOUNT — amphoractl doctor"; fi
   if matrix_enabled; then info "matrix     https://$MATRIX_SERVER through tailscale serve — amphoractl matrix status"; fi
   if [ "$feeds_ok" = 0 ]; then c_ylw "feeds      NOT started — see the error above, then: amphoractl feeds push"; fi
+  if [ "$audit_ok" = 0 ]; then c_ylw "audit      NOT recording — see the error above, then: amphoractl up"; fi
   testbed_reminder
 }
 
@@ -779,6 +822,7 @@ cmd_down() {
   remove_matrix || true
   podman rm -f "$C_MAIL"   >/dev/null 2>&1 || true
   podman rm -f "$C_FEEDS"  >/dev/null 2>&1 || true
+  remove_audit
   podman rm -f "$C_DIND"   >/dev/null 2>&1 || true
   c_grn "down (volumes and secrets kept)"
 }
@@ -807,6 +851,7 @@ cmd_config_push() {
 cmd_status() {
   need_podman
   podman ps --filter "name=^${C_HERMES}$" --filter "name=^${C_DIND}$" --filter "name=^${C_SEARX}$" --filter "name=^${C_SIGNAL}$" --filter "name=^${C_SIGRELAY}$" --filter "name=^${C_MAIL}$" --filter "name=^${C_MATRIX}$" --filter "name=^${C_FEEDS}$" \
+    --filter "name=^${C_FLOWS}$" --filter "name=^${C_COLLECT}$" --filter "name=^${C_LOGS}$" \
     --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'
   if running "$C_DIND"; then
     echo
@@ -817,6 +862,21 @@ cmd_status() {
 
 cmd_logs() {
   need_podman
+  local c
+  # From the VM's journal, by name: `podman logs` knows only the current container, and
+  # every `up` makes a new one. Nothing is stored by this.
+  if [ "${2:-}" = "--since" ]; then
+    case "${3:-}" in ''|*[!A-Za-z0-9:\ .-]*) die "usage: amphoractl logs <name> --since <2h | 3d | 'YYYY-MM-DD HH:MM'>" ;; esac
+    case "$1" in
+      hermes|dind|searxng|signal|signal-relay|mail|matrix|feeds|flows|fluentbit) ;;
+      *) die "no journal for '$1'" ;;
+    esac
+    c="amphora-$1"; if [ "$1" = hermes ]; then c="$C_HERMES"; fi
+    case "$3" in *[0-9][smhd]) set -- "$1" "$2" "-$3" ;; esac
+    podman machine ssh "$MACHINE" "sudo journalctl --no-pager -o short-iso --since '$3' CONTAINER_NAME=$c" \
+      | LC_ALL=C tr -d '\000-\010\013-\037\177'
+    return
+  fi
   case "${1:-hermes}" in
     hermes)  podman logs -f "$C_HERMES" ;;
     dind)    podman logs -f "$C_DIND" ;;
@@ -826,8 +886,10 @@ cmd_logs() {
     mail)    podman logs -f "$C_MAIL" ;;
     matrix)  podman logs -f "$C_MATRIX" ;;
     feeds)   podman logs -f "$C_FEEDS" ;;
+    flows)   podman logs -f "$C_FLOWS" ;;
+    fluentbit) podman logs -f "$C_COLLECT" ;;
     agent)   podman exec -it "$C_HERMES" hermes logs --follow ;;
-    *) die "usage: amphoractl logs [hermes|dind|searxng|signal|signal-relay|mail|matrix|feeds|agent]" ;;
+    *) die "usage: amphoractl logs [hermes|dind|searxng|signal|signal-relay|mail|matrix|feeds|flows|fluentbit|agent] [--since <time>]" ;;
   esac
 }
 
@@ -1074,7 +1136,8 @@ cmd_nuke() {
   read -r -p "Delete containers, volumes, network AND secrets? All Hermes state is lost. [y/N] " a
   [ "$a" = "y" ] || { echo "aborted"; return 0; }
   cmd_down
-  podman volume rm -f "$VOL_DATA" "$VOL_DIND" "$VOL_CERTS" "$VOL_SEARX" "$VOL_FEEDS" >/dev/null 2>&1 || true
+  podman volume rm -f "$VOL_DATA" "$VOL_DIND" "$VOL_CERTS" "$VOL_SEARX" "$VOL_FEEDS" "$VOL_LOGS" "$VOL_COLLECT" >/dev/null 2>&1 || true
+  audit_schedule_off   # the archive on the Mac stays
   # Kept out of the sweep above on purpose: this one cannot be rebuilt by running up again.
   if podman volume exists "$VOL_SIGNAL" 2>/dev/null; then
     c_ylw "$VOL_SIGNAL holds the Signal account's identity keys."
@@ -1095,6 +1158,8 @@ cmd_nuke() {
   podman network rm -f "$NET_MAIL" >/dev/null 2>&1 || true
   podman network rm -f "$NET_MATRIX" >/dev/null 2>&1 || true
   podman network rm -f "$NET_FEEDS" >/dev/null 2>&1 || true
+  podman network rm -f "$NET_AUDIT" >/dev/null 2>&1 || true
+  podman secret rm "$SECRET_AUDIT" >/dev/null 2>&1 || true
   podman secret rm searxng_secret >/dev/null 2>&1 || true
   podman network rm -f "$NET" >/dev/null 2>&1 || true
   cmd_secrets rm

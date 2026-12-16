@@ -1027,6 +1027,8 @@ except Exception as x:
 
   if ! feeds_doctor; then ok=1; fi
 
+  if ! audit_doctor; then ok=1; fi
+
   # Profiles in the volume as well as configured ones: two of either and Hermes multiplexes.
   if ! profiles_doctor; then ok=1; fi
 

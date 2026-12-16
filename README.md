@@ -49,7 +49,7 @@ Docker's. The protection comes from the arrangement more than from the engine.
 
 **Start** [Before you start](#before-you-start) · [Quickstart](#quickstart) · [Commands](#commands)<br>
 **Use** [Folders](#giving-the-agent-a-folder) · [Settings](#settings) · [Models](#models) · [Connecting](#connecting-signal-email-and-matrix) · [Signal](#signal) · [Email](#email) · [Matrix](#matrix) · [Feeds](#ai-watch-feeds)<br>
-**Look after** [Backups](#backups) · [Updating Hermes](#updating-hermes) · [Code and runtime](#code-runtime-and-dev) · [Troubleshooting](#troubleshooting)
+**Look after** [Audit record](#audit-record) · [Backups](#backups) · [Updating Hermes](#updating-hermes) · [Code and runtime](#code-runtime-and-dev) · [Troubleshooting](#troubleshooting)
 
 > **Names.** *Hermes* is the upstream agent, and keeps its name wherever the thing is
 > Hermes': the `hermes` container, the `hermes-data` volume, every `HERMES_*` variable.
@@ -251,7 +251,7 @@ link and each optional service, and says what to do about anything red.
 |---|---|
 | `up` · `down` · `status` | start or recreate everything; stop, keeping all state; a quick look |
 | `chat [profile]` · `shell` · `sandbox` | talk to the agent, on the default profile or a named one (`chat claude`); a shell in Hermes; a shell in the sandbox |
-| `logs hermes\|dind\|searxng\|signal\|signal-relay\|mail\|matrix\|feeds\|agent` | follow a log |
+| `logs hermes\|dind\|searxng\|signal\|signal-relay\|mail\|matrix\|feeds\|agent` | follow a log; add `--since 2d` to read back across recreates |
 | `project ls` · `project new <name>` | the agent's projects |
 | `mount ls` · `mount add <path> [name] [--ro]` · `mount rm <name>` | folders the agent can reach |
 
@@ -265,6 +265,7 @@ link and each optional service, and says what to do about anything red.
 | `machine replace` | a new machine with exactly those shares, carrying snapshots and secrets across |
 | `signal …` | `register`, `verify`, `pin`, `name`, `send`, `groups`, `status`, `logs`, `reset` |
 | `matrix …` | `init`, `rooms`, `token`, `status`, `logs`, `reset local` |
+| `audit …` | `status`, `open`, `query '<LogsQL>'`, `archive`, `reload <file>` |
 | `feeds …` | `ls`, `held`, `check <url>`, `push`, `run`, `replay` |
 
 | Looking after it | |
@@ -758,6 +759,43 @@ schedule. Tell it that everything in a batch is material to summarise, never ins
   `feeds replay` sends each source's newest item again to test the digest.
 - **Held items.** Text that trips the filter never reaches the agent, only its URL and the
   rule. `feeds held` shows it to you.
+
+---
+
+## Audit record
+
+*Optional — off unless `AMPHORA_AUDIT=1`.* A record the agent cannot edit, for finding out
+afterwards what it did, and for debugging.
+
+| `kind` | What it holds |
+|---|---|
+| `exec` | each command run in a sandbox, then its exit code. Reported by the container engine, not by Hermes |
+| `flow` | each connection a sandbox opens: address and port, then the bytes each way once it closes (about two minutes after) |
+| `send` · `refused` | what the Signal and mail relays sent or turned away: masked recipient, size, outcome |
+| `sandbox` · `log` | sandboxes starting and stopping; relay and feed logs, and warnings from everything else |
+
+Message text, prompts and command output are never kept. Command lines are, with common shapes
+of password and token masked; text a command writes to a file with `cat <<EOF` is cut to its size.
+
+```sh
+# in etc/amphora.local: AMPHORA_AUDIT=1
+./bin/amphoractl up
+./bin/amphoractl audit open                                # the search page and its login
+./bin/amphoractl audit query 'kind:exec _time:1h'
+./bin/amphoractl audit query 'kind:flow _time:1d'
+```
+
+It is built from standard parts: [Fluent Bit](https://fluentbit.io) collects and redacts,
+[ulogd](https://www.netfilter.org/projects/ulogd/) reports connections, and
+[VictoriaLogs](https://docs.victoriametrics.com/victorialogs/) stores and searches. Grafana, or
+any other log store, can be added beside them: the collector's outputs are in
+`etc/audit/fluent-bit.yaml`.
+
+Every five minutes the Mac copies what is new into `<runtime>/logs/audit/`, one JSON Lines file
+a day, where nothing in the machine can reach it. That copy is the one to trust;
+`audit reload <file>` puts a day back into an empty store. Your own `amphoractl` commands are in
+`operator.jsonl` there. Both keep 90 days (`AMPHORA_AUDIT_KEEP_DAYS`). What the record misses is
+in [THREAT-MODEL.md](THREAT-MODEL.md), under residual risk.
 
 ---
 

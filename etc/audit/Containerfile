@@ -1,0 +1,15 @@
+# The two audit images this repo builds (lib/audit.sh), one target each. The third part,
+# VictoriaLogs, runs as published. FLUENTBIT is pinned by digest in lib/audit.sh and has no
+# default here, so a build that bypasses amphoractl fails.
+ARG FLUENTBIT
+
+# Connections leaving dind: netfilter's own logger, from Alpine's packages.
+FROM docker.io/library/alpine:3.25 AS flows
+RUN apk add --no-cache ulogd ulogd-json
+COPY --chmod=0644 ulogd.conf /etc/ulogd.conf
+ENTRYPOINT ["/usr/sbin/ulogd", "-c", "/etc/ulogd.conf"]
+
+# Configuration is copied in, not bound: the checkout is not a machine share.
+FROM ${FLUENTBIT} AS collector
+COPY --chmod=0644 fluent-bit.yaml parsers.yaml audit.lua /amphora/
+CMD ["/fluent-bit/bin/fluent-bit", "-c", "/amphora/fluent-bit.yaml"]

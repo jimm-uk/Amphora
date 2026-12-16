@@ -104,7 +104,7 @@ OWNER_LABEL="io.amphora.stack"
 # label: a stack from before the label existed, or no stack at all.
 stack_owner() {
   local c o
-  for c in "$C_HERMES" "$C_DIND" "$C_SEARX" "$C_SIGNAL" "$C_SIGRELAY" "$C_MAIL" "$C_MATRIX" "$C_FEEDS"; do
+  for c in "$C_HERMES" "$C_DIND" "$C_SEARX" "$C_SIGNAL" "$C_SIGRELAY" "$C_MAIL" "$C_MATRIX" "$C_FEEDS" "$C_LOGS"; do
     o="$(podman inspect -f "{{index .Config.Labels \"$OWNER_LABEL\"}}" "$c" 2>/dev/null | tr -d '\r' || true)"
     case "$o" in ''|'<no value>') continue ;; esac
     printf '%s' "$o"
@@ -117,6 +117,12 @@ stack_owner() {
 # adopted rather than obeyed; otherwise moving the live install would lock it out of
 # its own stack.
 owner_check() {
+  owner_ok
+  audit_operator
+}
+
+# The check alone, for what runs by itself.
+owner_ok() {
   local owner
   owner="$(stack_owner)"
   [ -z "$owner" ] && return 0

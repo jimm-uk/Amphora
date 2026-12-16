@@ -39,7 +39,7 @@ deploy_needs() {
     case "$f" in
       '') ;;
       lib/doctor.sh|lib/deploy.sh)                 DEPLOY_OTHER=1 ;;
-      bin/amphoractl|lib/*|etc/mail/*|etc/signal/*|etc/feeds/*|etc/searxng/*) DEPLOY_UP=1 ;;
+      bin/amphoractl|lib/*|etc/mail/*|etc/signal/*|etc/feeds/*|etc/searxng/*|etc/audit/*) DEPLOY_UP=1 ;;
       etc/config.yaml|etc/profiles/*)              DEPLOY_CFG=1 ;;
       etc/sandbox/*)                               DEPLOY_SB=1 ;;
       *)                                           DEPLOY_OTHER=1 ;;
@@ -245,6 +245,9 @@ cmd_rollback() {
     restore_snapshot "$dir" "$found" \
       || die "restore incomplete, code not rolled back. Run: amphoractl restore --no-up $stamp, then rollback, then up"
   fi
+  # Code from before the audit record does not know to remove this first, and its `up` would
+  # then fail to replace dind (stop_flows).
+  stop_flows
   git_here reset -q --hard "$prev"
   printf '%s rollback %s %s\n' "$(date +%Y%m%d-%H%M%S)" "$head" "$prev" >> "$DEPLOY_LOG"
   c_grn "main is back at $(git_here rev-parse --short HEAD)"

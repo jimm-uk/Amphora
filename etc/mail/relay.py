@@ -93,7 +93,7 @@ class Relay:
         except Exception as exc:
             log(f"upstream refused: {type(exc).__name__}: {exc}")
             return "451 4.4.1 Upstream delivery failed"
-        log(f"relayed to {', '.join(envelope.rcpt_tos)}")
+        log(f"relayed to {', '.join(envelope.rcpt_tos)} ({len(content)} bytes)")
         return "250 OK"
 
 

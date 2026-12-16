@@ -298,6 +298,21 @@ def rebuild(body):
     return rid, {"jsonrpc": "2.0", "id": rid, "method": method, "params": out}
 
 
+def sent(p, answer):
+    """One line for the record of a message passed on: to whom, how much, and what the daemon
+    said. Never any of the text, nor a file's name."""
+    to = [mask(p["groupId"])] if "groupId" in p else [mask(x) for x in p["recipient"]]
+    outcome = "no answer"
+    if answer:
+        try:
+            got = json.loads(answer[1])
+            outcome = "error" if answer[0] != 200 or "error" in got else "ok"
+        except (ValueError, TypeError):
+            outcome = "unreadable answer"
+    return (f"sent to {', '.join(to)} ({len(p.get('message', ''))} characters, "
+            f"{len(p.get('attachments', []))} attachments): {outcome}")
+
+
 # ------------------------------------------------------------------ the server --
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -319,7 +334,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.close_connection = True
 
     def relay_response(self, conn):
-        """Copy the daemon's answer as it arrives; the body ends when the connection does."""
+        """Copy the daemon's answer as it arrives; the body ends when the connection does.
+        Returns its status and the start of it."""
         resp = conn.getresponse()
         self.send_response(resp.status)
         self.send_header("Content-Type", resp.getheader("Content-Type") or "application/json")
@@ -328,10 +344,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Connection", "close")
         self.end_headers()
         self.close_connection = True
+        head = b""
         while True:
             chunk = resp.read1(65536)
             if not chunk:
-                break
+                return resp.status, head
+            if len(head) < 65536:
+                head += chunk
             self.wfile.write(chunk)
             self.wfile.flush()
 
@@ -341,7 +360,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         try:
             conn.request(method, path, body, {"Content-Type": "application/json"} if body else {})
             started = True
-            self.relay_response(conn)
+            return self.relay_response(conn)
         except (OSError, http.client.HTTPException) as e:
             self.close_connection = True
             if not started:
@@ -383,7 +402,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             log(f"refused: {e}")
             return self.reply(200, {"jsonrpc": "2.0", "id": getattr(e, "rid", None), "error": {
                 "code": REFUSED, "message": f"refused by the Signal relay: {e}"}})
-        self.forward("POST", "/api/v1/rpc", json.dumps(req).encode())
+        answer = None
+        try:
+            answer = self.forward("POST", "/api/v1/rpc", json.dumps(req).encode())
+        finally:
+            if req["method"] == "send":
+                log(sent(req["params"], answer))
 
 
 class Server(http.server.ThreadingHTTPServer):

@@ -79,6 +79,14 @@
 # tools/obsidian-kanban uses it.
 #AMPHORA_LOG_DIR="$HOME/Library/Logs/amphora"
 
+# Record what the agent runs, where its sandbox connects, and what the relays send or
+# refuse (README, "Audit record"). 1 switches it on at the next `amphoractl up`, with three
+# small containers and a launchd job; empty, none of it exists. Command lines are kept, with
+# common shapes of secret masked; message text, prompts and output are not.
+#AMPHORA_AUDIT=1
+# Days kept, in the search store and in the copy on the Mac.
+#AMPHORA_AUDIT_KEEP_DAYS=90
+
 # Address the dashboard (port 9119) is bound to on the Mac. The Matrix homeserver's port,
 # when Matrix is on, is always 127.0.0.1 and not affected by this.
 #AMPHORA_BIND_ADDR=127.0.0.1

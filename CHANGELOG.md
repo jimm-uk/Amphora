@@ -2,6 +2,15 @@
 
 Changes to `amphoractl` that alter what you type. Newest first.
 
+## 2026-12-16
+
+- **`audit`**: set `AMPHORA_AUDIT=1`, and `up` records what the agent ran, where its sandbox
+  connected and what the relays sent or refused, with Fluent Bit, ulogd2 and VictoriaLogs.
+  Off by default. `audit open` gives the search page, `audit query` searches from the
+  terminal, and a copy is kept on the Mac in `<runtime>/logs/audit`.
+- **`logs <name> --since <time>`** reads the machine's journal, so it also shows what a
+  container said before the last `up` replaced it.
+
 ## 2026-12-14
 
 - **Removed `restart`** (it was `up`) and **`reset-sandbox`**: `up`, `build-sandbox` and now

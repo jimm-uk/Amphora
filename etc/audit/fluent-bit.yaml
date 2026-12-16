@@ -1,0 +1,66 @@
+# Journal of the podman VM -> selected, redacted records -> VictoriaLogs.
+# Selection and redaction are in audit.lua. Field names follow OpenTelemetry's conventions
+# where there is one, so another store can take this output over: add an output here.
+service:
+  flush: 2
+  log_level: warn
+  parsers_file: /amphora/parsers.yaml
+  # Records wait on disk while the store is away.
+  storage.path: /state/buffer
+  storage.sync: normal
+  storage.max_chunks_up: 16
+
+pipeline:
+  inputs:
+    - name: systemd
+      tag: stack
+      path: /var/log/journal
+      db: /state/journal.db
+      storage.type: filesystem
+      # Only where there is no saved position: start at now, not months back.
+      read_from_tail: on
+      lowercase: off
+      strip_underscores: off
+      systemd_filter_type: or
+      # Never amphora-fluentbit or amphora-logs: they would feed their own output back.
+      systemd_filter:
+        - CONTAINER_NAME=hermes
+        - CONTAINER_NAME=amphora-dind
+        - CONTAINER_NAME=amphora-flows
+        - CONTAINER_NAME=amphora-searxng
+        - CONTAINER_NAME=amphora-signal
+        - CONTAINER_NAME=amphora-signal-relay
+        - CONTAINER_NAME=amphora-mail
+        - CONTAINER_NAME=amphora-matrix
+        - CONTAINER_NAME=amphora-feeds
+
+  filters:
+    - name: lua
+      match: stack
+      script: /amphora/audit.lua
+      call: join
+    - name: parser
+      match: stack
+      key_name: MESSAGE
+      parser: amphora_json
+      reserve_data: on
+      preserve_key: on
+    - name: lua
+      match: stack
+      script: /amphora/audit.lua
+      call: shape
+
+  outputs:
+    - name: http
+      match: stack
+      host: logs
+      port: 9428
+      uri: /insert/jsonline?_time_field=time&_msg_field=body&_stream_fields=service.name,kind
+      format: json_lines
+      json_date_key: time
+      json_date_format: iso8601
+      http_user: amphora
+      http_passwd: ${AUDIT_PASSWORD}
+      compress: gzip
+      retry_limit: no_limits
+      storage.total_limit_size: 256M

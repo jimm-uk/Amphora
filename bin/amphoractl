@@ -65,7 +65,7 @@ legacy_settings_check
 # settings.sh first, then signal.sh, email.sh and matrix.sh, which extend SECRET_MAP and supply
 # the volumes backup.sh snapshots, then profiles.sh, which extends DATA_SHARED. Functions may
 # call across files in any order.
-for _lib in settings signal email matrix profiles feeds common machine mounts doctor lifecycle backup deploy; do
+for _lib in settings signal email matrix profiles feeds audit common machine mounts doctor lifecycle backup deploy; do
   # shellcheck disable=SC1090
   . "$STACK_DIR/lib/$_lib.sh"
 done
@@ -93,7 +93,8 @@ amphoractl — Amphora: a containerised Hermes Agent on local Podman
   machine replace   a new podman machine with exactly those shares: doctor, backup,
                     every secret carried across, restore, up and doctor again
   status            container state + live agent sandboxes
-  logs [hermes|dind|searxng|signal|signal-relay|mail|matrix|feeds|agent]
+  logs [hermes|dind|searxng|signal|signal-relay|mail|matrix|feeds|flows|fluentbit|agent]
+    logs <name> --since <2h | 3d>   from the machine's journal, across recreates
   config push       re-push etc/config.yaml, recreate Hermes and drop the agent's sandbox
   feeds             AI-watch sources (etc/feeds.csv) — see FEEDS.md
     ls | held [n]   per-source counts and failures; items the filter held back
@@ -101,6 +102,11 @@ amphoractl — Amphora: a containerised Hermes Agent on local Podman
     push            rebuild with the current etc/feeds.csv and recreate
     run             fetch now
     replay [n] [source]   report each source's newest n (default 1) again, then fetch
+  audit             the record of what the agent ran and reached (AMPHORA_AUDIT)
+    status | open   counts for the last day; the search page and its login
+    query '<LogsQL>' [limit]   e.g. 'kind:exec _time:1h', 'kind:flow', 'kind:refused'
+    archive         copy what is new to the Mac now (launchd does, every five minutes)
+    reload <file> ...   load archived days back into the store
   signal            Signal adapter — see: amphoractl signal status
     register '<captcha>' [--reregister] [--voice]
     verify <code> [--pin <PIN>]
@@ -144,6 +150,8 @@ the one that started it — a dev worktree can read the stack, never change it.
 USAGE
 }
 
+# For the audit record, which takes no more of a command than this.
+AMPHORA_CMD="${1:-} ${2:-}"
 case "${1:-}" in
   doctor)         cmd_doctor ;;
   secrets)        shift; need_podman; [ "${1:-set}" = "list" ] || owner_check; cmd_secrets ${1+"$@"} ;;
@@ -151,13 +159,16 @@ case "${1:-}" in
   down)           need_podman; owner_check; cmd_down ;;
   project)        shift; cmd_project "$@" ;;
   profiles)       shift; need_podman; owner_check; cmd_profiles ${1+"$@"} ;;
-  mount|volume)   shift; cmd_mount ${1+"$@"} ;;
+  mount|volume)   shift
+                  case "${1:-ls}" in add|rm) audit_operator ;; esac
+                  cmd_mount ${1+"$@"} ;;
   shares)         cmd_shares ;;
   machine)        shift
                   [ "${1:-}" = replace ] || die "usage: amphoractl machine replace"
                   need_podman; owner_check; cmd_machine_replace ;;
   status)         cmd_status ;;
-  logs)           shift; cmd_logs "${1:-hermes}" ;;
+  logs)           shift; cmd_logs "${1:-hermes}" ${2+"$2"} ${3+"$3"} ;;
+  audit)          shift; need_podman; cmd_audit ${1+"$@"} ;;   # owner_check inside, on reload
   config)         shift; [ "${1:-push}" = "push" ] || die "usage: amphoractl config push"
                   need_podman; owner_check; cmd_config_push ;;
   chat)           shift; need_podman; cmd_chat ${1+"$@"} ;;
