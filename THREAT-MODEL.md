@@ -149,8 +149,8 @@ The boundaries the design relies on, from the outside in:
 | Gains root | No sudo or setuid in the image. The uid is baked in at build time | Image build |
 | Runs code in the Hermes container, beside the secrets and the engine's certs | Toolsets that execute there (`browser`, `connections`, `catalog`, `computer_use`) are disabled. A Hermes release can add another | `doctor` (live config; scripts, hooks, plugins and MCP servers) |
 | Reaches the Docker engine | dind drops what the sandbox sends to its own addresses, the engine's TLS port included; behind that, Hermes holds the dind client certs and the sandbox does not | `doctor` (compares the rules; tries the port from each running sandbox) |
-| Exfiltrates over the internet | **Not prevented.** With `AMPHORA_AUDIT=1` every connection is recorded, with its address and byte counts. See residual risk | `doctor` (the recorder is in dind's network) |
-| Covers its tracks | Commands are recorded by the engine, not by Hermes, and copied every five minutes to a folder of the Mac that the machine does not share. The store is on a network dind and Hermes have no interface on, behind a login. Hostile command lines cannot stall the recorder (input capped, patterns linear) | `doctor` (runs a marked command in a sandbox and finds it in the store; network, login, folder) |
+| Exfiltrates over the internet | **Not prevented.** With `AMPHORA_AUDIT=1` connections are recorded, with their addresses and byte counts. See residual risk | `doctor` (the recorder is in dind's network) |
+| Covers its tracks | Commands are recorded by the engine, not by Hermes, and copied every five minutes to a folder of the Mac that the machine does not share. The store is on a network dind and Hermes have no interface on, behind a login. Hostile command lines cannot stall the recorder (input capped, patterns linear), and text made to look like Hermes' own wrapper or like a file's contents is kept rather than trusted. A flood of connections is left out of the Mac's copy before any command is, and what is lost is counted | `doctor` (runs a marked command in a sandbox and finds it in the store; network, login, folder) |
 
 ### Containers and the VM
 
@@ -205,8 +205,10 @@ that has been overlooked.
   engine to run, not what a script then does inside the sandbox, though its connections show.
   What is piped into a command (file writes, mostly) is not recorded, nor are tools that act
   inside Hermes (memory, skills, cron). Connections show addresses, not names, and those the
-  egress filter drops are not listed. Redaction knows common shapes of secret and can miss
-  an unusual one. Command lines stay unredacted in the VM's journal until it rotates,
+  egress filter drops are not listed. A DNS look-up shows its size, not the name asked for,
+  which can itself carry data out. The VM's journal limits how fast one container may write, so
+  a flood of connections loses some of them; `doctor` fails when it has. Redaction knows common
+  shapes of secret and can miss an unusual one. Command lines stay unredacted in the VM's journal until it rotates,
   readable by root there. Root in the VM can forge or stop new records, and alter the store,
   but not what the Mac has copied: up to five minutes are exposed, or longer while the Mac
   sleeps.

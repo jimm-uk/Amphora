@@ -3,8 +3,9 @@
 # default here, so a build that bypasses amphoractl fails.
 ARG FLUENTBIT
 
-# Connections leaving dind: netfilter's own logger, from Alpine's packages.
-FROM docker.io/library/alpine:3.25 AS flows
+# Connections leaving dind: netfilter's own logger, from Alpine's signed packages. The base is
+# pinned because this one holds NET_ADMIN beside the egress filter.
+FROM docker.io/library/alpine@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS flows
 RUN apk add --no-cache ulogd ulogd-json
 COPY --chmod=0644 ulogd.conf /etc/ulogd.conf
 ENTRYPOINT ["/usr/sbin/ulogd", "-c", "/etc/ulogd.conf"]

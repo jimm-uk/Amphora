@@ -83,7 +83,7 @@ class Relay:
         try:
             content = subject.rewrite(content, log=log) or content
         except Exception as exc:
-            log(f"subject left as sent: {type(exc).__name__}: {exc}")
+            log(f"subject left as sent: {type(exc).__name__}")
 
         def forward():
             with upstream() as smtp:

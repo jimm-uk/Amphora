@@ -770,12 +770,14 @@ afterwards what it did, and for debugging.
 | `kind` | What it holds |
 |---|---|
 | `exec` | each command run in a sandbox, then its exit code. Reported by the container engine, not by Hermes |
-| `flow` | each connection a sandbox opens: address and port, then the bytes each way once it closes (about two minutes after) |
+| `flow` | each connection a sandbox opens: address and port, then the bytes each way once it closes (about two minutes after). DNS look-ups too, without the name |
 | `send` · `refused` | what the Signal and mail relays sent or turned away: masked recipient, size, outcome |
-| `sandbox` · `log` | sandboxes starting and stopping; relay and feed logs, and warnings from everything else |
+| `sandbox` · `log` | sandboxes starting and stopping; relay and feed logs, and warnings from everything else (from Hermes, Signal, Matrix and SearXNG only that there was one, because the text can quote a message) |
+| `gap` | records lost or left out, and how many |
 
-Message text, prompts and command output are never kept. Command lines are, with common shapes
-of password and token masked; text a command writes to a file with `cat <<EOF` is cut to its size.
+Messages, prompts and command output are not collected. Command lines are, whatever they
+contain, with common shapes of password and token masked. An unusual secret can get through, so
+treat the record as private. Text written to a file with a plain `cat <<EOF` is cut to its size.
 
 ```sh
 # in etc/amphora.local: AMPHORA_AUDIT=1
@@ -792,7 +794,8 @@ any other log store, can be added beside them: the collector's outputs are in
 `etc/audit/fluent-bit.yaml`.
 
 Every five minutes the Mac copies what is new into `<runtime>/logs/audit/`, one JSON Lines file
-a day, where nothing in the machine can reach it. That copy is the one to trust;
+a day, compressed once the day is over, where nothing in the machine can reach it. A day stops
+at 512 MB, when connections are left out, and at 1 GB altogether. That copy is the one to trust;
 `audit reload <file>` puts a day back into an empty store. Your own `amphoractl` commands are in
 `operator.jsonl` there. Both keep 90 days (`AMPHORA_AUDIT_KEEP_DAYS`). What the record misses is
 in [THREAT-MODEL.md](THREAT-MODEL.md), under residual risk.

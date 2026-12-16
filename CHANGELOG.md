@@ -7,7 +7,8 @@ Changes to `amphoractl` that alter what you type. Newest first.
 - **`audit`**: set `AMPHORA_AUDIT=1`, and `up` records what the agent ran, where its sandbox
   connected and what the relays sent or refused, with Fluent Bit, ulogd2 and VictoriaLogs.
   Off by default. `audit open` gives the search page, `audit query` searches from the
-  terminal, and a copy is kept on the Mac in `<runtime>/logs/audit`.
+  terminal, and a copy is kept on the Mac in `<runtime>/logs/audit`. `doctor` reports lost
+  records, and a store holding fewer than were copied from it.
 - **`logs <name> --since <time>`** reads the machine's journal, so it also shows what a
   container said before the last `up` replaced it.
 

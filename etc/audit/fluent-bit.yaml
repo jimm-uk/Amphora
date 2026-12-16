@@ -33,6 +33,8 @@ pipeline:
         - CONTAINER_NAME=amphora-mail
         - CONTAINER_NAME=amphora-matrix
         - CONTAINER_NAME=amphora-feeds
+        # Only for "Suppressed N messages": the journal limits how fast one source may write.
+        - SYSLOG_IDENTIFIER=systemd-journald
 
   filters:
     - name: lua

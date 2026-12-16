@@ -30,6 +30,11 @@ IMG_LOGS="docker.io/victoriametrics/victoria-logs@sha256:66f069eca6c23ac2480e434
 # Fixed for the reason Hermes' is (MCS_HERMES): a recreate at a fresh level cannot read
 # what the last one wrote.
 MCS_LOGS="s0:c423,c911"
+# A day's file on the Mac stops here: the agent decides how much there is to record, and must
+# not be able to fill the disk. Connections are what it can make in quantity, so they are left
+# out first and everything else goes on being copied, up to twice this: otherwise a flood of
+# them would be a way to keep later commands out. A `gap` line says what was left out.
+AUDIT_DAY_MAX=$((512 * 1024 * 1024))
 AUDIT_LABEL="local.amphora.audit"
 AUDIT_PLIST="$HOME/Library/LaunchAgents/$AUDIT_LABEL.plist"
 AUDIT_NOTED=0
@@ -127,6 +132,7 @@ start_logs() {
     -retentionPeriod="${AUDIT_KEEP_DAYS}d" \
     -retention.maxDiskSpaceUsageBytes=2GiB \
     -memory.allowedBytes=128MiB \
+    -http.disableCORS \
     -httpAuth.username=amphora \
     -httpAuth.password="file:///run/secrets/$SECRET_AUDIT" >/dev/null || return 1
   for i in $(seq 1 20); do
@@ -198,28 +204,89 @@ audit_count() { # from to
   audit_curl /select/logsql/query --data-urlencode "query=$(audit_span "$1" "$2") | stats count() n" | audit_n
 }
 
-audit_fetch() { # from to file
-  audit_curl /select/logsql/query -o "$3" --data-urlencode \
-    "query=$(audit_span "$1" "$2") | sort by (_time) | delete _stream, _stream_id"
+# In time order, stopping at so many bytes: 63 is curl's "too large". A curl before 8.4 only
+# notices at the end, hence the second look.
+audit_fetch() { # from to file bytes [more LogsQL to filter by]
+  : > "$3"                           # an empty answer may leave the file untouched
+  audit_curl /select/logsql/query -o "$3" --max-filesize "$4" \
+    --data-urlencode "query=$(audit_span "$1" "$2") ${5:-} | sort by (_time) | delete _stream, _stream_id" || return $?
+  if [ "$(file_size "$3")" -gt "$4" ]; then return 63; fi
+}
+
+# A line of our own in the copy, for what is missing from it.
+audit_gap() { # at text
+  printf '{"_time":"%s","kind":"gap","service.name":"amphoractl","_msg":"%s"}\n' "$(audit_utc "$1" %Y-%m-%dT%H:%M:%SZ)" "$2"
+}
+AUDIT_GAP_LINE='"kind":"gap","service.name":"amphoractl"'   # no record can hold this: JSON escapes its quotes
+
+# Appends the store's records for a span to a file, an hour at a time, or less where an hour
+# is more than the store can answer. The agent decides how much there is, so nothing here may
+# fail for ever on a span that is too large: what cannot be copied becomes a gap line, and
+# the copy goes on. Only a store that does not answer at all stops it.
+audit_copy() { # from to file [position file, moved on after each part]
+  local pos="$1" to="$2" file="$3" step=3600 end have room rc n span only tmp="$AUDIT_DIR/.fetch"
+  while [ "$pos" -lt "$to" ]; do
+    date +%s > "$AUDIT_BUSY"
+    end=$((pos + step))
+    if [ "$end" -gt "$to" ]; then end="$to"; fi
+    have="$(file_size "$file")"
+    have="${have:-0}"
+    rc=63
+    : > "$tmp"
+    # Everything, or if that does not fit everything but connections. No room is never
+    # passed on to curl, which reads 0 as no limit.
+    for only in '' '!kind:flow'; do
+      room=$((AUDIT_DAY_MAX - have))
+      if [ -n "$only" ]; then room=$((room + AUDIT_DAY_MAX)); fi
+      if [ "$room" -le 0 ]; then continue; fi
+      rc=0
+      audit_fetch "$pos" "$end" "$tmp" "$room" "$only" 2>/dev/null || rc=$?
+      if [ "$rc" != 63 ]; then break; fi
+    done
+    if [ "$rc" != 0 ] && [ "$rc" != 63 ]; then
+      audit_curl /health >/dev/null 2>&1 || return 1
+      if [ $((end - pos)) -gt 60 ]; then step=$(( (end - pos) / 2 )); continue; fi
+      audit_gap "$end" "the store could not read out the minute to this time" >> "$file" || return 1
+    elif [ "$rc" = 0 ] && [ -z "$only" ]; then
+      cat "$tmp" >> "$file" || return 1
+    else
+      n="$(audit_count "$pos" "$end" 2>/dev/null || true)"
+      span="the day's file is full: of ${n:-an unknown number of} records from $(audit_utc "$pos" %H:%M:%S) to this time,"
+      if [ "$rc" = 0 ]; then
+        { cat "$tmp" && audit_gap "$end" "$span the connections were not copied"; } >> "$file" || return 1
+      else
+        # What did arrive, without its last line, which is cut short.
+        { LC_ALL=C sed '$d' "$tmp" && audit_gap "$end" "$span not all were copied"; } >> "$file" || return 1
+      fi
+    fi
+    if [ -n "${4:-}" ]; then
+      printf '%s\n' "$end" > "$4.new" && mv -f "$4.new" "$4" || return 1
+    fi
+    pos="$end"
+    step=$((step * 2))
+    if [ "$step" -gt 3600 ]; then step=3600; fi
+  done
+  : > "$tmp"
 }
 
 # Appends everything since the last run, one file per UTC day, and moves the position only
 # after the lines are written: a run cut short repeats lines rather than losing them. A
-# finished day is then counted against the store once. Never rewrites what it has written.
+# finished day is then counted against the store once, and compressed. Nothing already
+# written is changed.
 audit_archive() {
-  local now pos end day tmp have want yday
+  local now pos end day have want today yday f
   machine_running || return 0
   running "$C_LOGS" || { c_ylw "$(date '+%F %T') $C_LOGS is not running — nothing archived"; return 1; }
   umask 077
   audit_dir_ready || die "cannot write $AUDIT_DIR"
-  # One run at a time: the file holds when the current one began, and is empty between runs.
+  # One run at a time: the file holds when the current one last did something, and is empty
+  # between runs.
   now="$(date +%s)"
   AUDIT_BUSY="$AUDIT_DIR/.busy"
   pos="$(cat "$AUDIT_BUSY" 2>/dev/null || true)"
   case "$pos" in ''|*[!0-9]*) ;; *) if [ $((now - pos)) -lt 900 ]; then return 0; fi ;; esac
   printf '%s\n' "$now" > "$AUDIT_BUSY"
   trap ': > "$AUDIT_BUSY"' EXIT
-  tmp="$AUDIT_DIR/.fetch"
   now=$((now - 60))                  # leaves the collector time to deliver
   pos="$(cat "$AUDIT_DIR/.position" 2>/dev/null || true)"
   case "$pos" in ''|*[!0-9]*) pos=$((now - 86400)) ;; esac
@@ -228,28 +295,36 @@ audit_archive() {
     if [ "$end" -gt "$now" ]; then end="$now"; fi
     day="$(audit_utc "$pos" %Y-%m-%d)"
     case "$day" in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;; *) die "could not work out the date" ;; esac
-    : > "$tmp"                       # an empty answer may leave the file untouched
-    audit_fetch "$pos" "$end" "$tmp" || die "$(date '+%F %T') could not read the store — will try again"
-    cat "$tmp" >> "$AUDIT_DIR/$day.jsonl" || die "could not write $AUDIT_DIR/$day.jsonl"
-    printf '%s\n' "$end" > "$AUDIT_DIR/.position.new" && mv -f "$AUDIT_DIR/.position.new" "$AUDIT_DIR/.position"
+    audit_copy "$pos" "$end" "$AUDIT_DIR/$day.jsonl" "$AUDIT_DIR/.position" \
+      || die "$(date '+%F %T') could not read the store or write the copy — will try again"
     pos="$end"
   done
   # Yesterday, once, an hour into today: records that came late, or a store that has changed.
   end=$((now / 86400 * 86400))
+  today="$(audit_utc "$now" %Y-%m-%d)"
   yday="$(audit_utc $((end - 86400)) %Y-%m-%d)"
-  if [ $((now - end)) -gt 3600 ] && [ -f "$AUDIT_DIR/$yday.jsonl" ] && [ ! -f "$AUDIT_DIR/$yday.checked" ]; then
-    have="$(wc -l < "$AUDIT_DIR/$yday.jsonl" | tr -d ' ')"
-    want="$(audit_count $((end - 86400)) "$end")"
-    if [ -n "$want" ]; then
+  f="$AUDIT_DIR/$yday.jsonl"
+  if [ $((now - end)) -gt 3600 ] && [ -f "$f" ] && [ ! -f "$AUDIT_DIR/$yday.checked" ]; then
+    have="$(wc -l < "$f" | tr -d ' ')"
+    want="$(audit_count $((end - 86400)) "$end" || true)"
+    if grep -qF "$AUDIT_GAP_LINE" "$f"; then
+      printf 'archive %s store %s incomplete\n' "$have" "${want:-?}" > "$AUDIT_DIR/$yday.checked"
+    elif [ -n "$want" ]; then
       if [ "$want" -gt "$have" ]; then
-        audit_fetch $((end - 86400)) "$end" "$tmp" || die "could not fetch the late records of $yday"
-        mv -f "$tmp" "$AUDIT_DIR/$yday.late.jsonl"
+        : > "$AUDIT_DIR/$yday.late.jsonl"
+        audit_copy $((end - 86400)) "$end" "$AUDIT_DIR/$yday.late.jsonl" || die "could not fetch the late records of $yday"
       fi
       printf 'archive %s store %s\n' "$have" "$want" > "$AUDIT_DIR/$yday.checked"
       if [ "$want" != "$have" ]; then c_ylw "$(date '+%F %T') $yday: archive $have lines, store $want"; fi
     fi
   fi
-  : > "$tmp"
+  # Finished days, yesterday only once it has been checked. Never -f: it would replace a day.
+  for f in "$AUDIT_DIR"/20[0-9][0-9]-[0-9][0-9]-[0-9][0-9].jsonl "$AUDIT_DIR"/20[0-9][0-9]-[0-9][0-9]-[0-9][0-9].late.jsonl; do
+    [ -f "$f" ] || continue
+    case "$f" in */"$today".*) continue ;; esac
+    case "$f" in */"$yday".*) if [ ! -f "$AUDIT_DIR/$yday.checked" ]; then continue; fi ;; esac
+    gzip "$f" </dev/null || c_ylw "could not compress $f"
+  done
   # Dated files only, in this folder only.
   find "${AUDIT_DIR:?}" -maxdepth 1 -type f -name '20[0-9][0-9]-[0-9][0-9]-[0-9][0-9].*' \
     -mtime "+$AUDIT_KEEP_DAYS" -delete
@@ -317,11 +392,14 @@ cmd_audit() {
     archive) owner_ok; audit_archive ;;   # owner_ok: launchd's runs are not an operator's
     reload)
       owner_check
-      [ "$#" -gt 0 ] || die "usage: amphoractl audit reload <file.jsonl> ..."
+      [ "$#" -gt 0 ] || die "usage: amphoractl audit reload <file.jsonl[.gz]> ..."
       for f in "$@"; do
         [ -f "$f" ] || die "no such file: $f"
-        audit_curl '/insert/jsonline?_stream_fields=service.name,kind' -X POST --data-binary "@$f" \
-          || die "$f was not loaded"
+        # -T streams the file; --data-binary would hold all of it in memory.
+        case "$f" in
+          *.gz) audit_curl '/insert/jsonline?_stream_fields=service.name,kind' -X POST -H 'Content-Encoding: gzip' -T "$f" ;;
+          *)    audit_curl '/insert/jsonline?_stream_fields=service.name,kind' -X POST -T "$f" ;;
+        esac || die "$f was not loaded"
         c_grn "loaded $f"
       done ;;
     *) die "usage: amphoractl audit [status | open | query '<LogsQL>' [limit] | archive | reload <file> ...]" ;;
@@ -391,6 +469,22 @@ audit_doctor() {
   d="$(git -C "$AUDIT_DIR" rev-parse --show-toplevel 2>/dev/null || true)"
   if [ -n "$d" ] && ! git -C "$d" check-ignore -q "$AUDIT_DIR/x.jsonl" 2>/dev/null; then
     c_red "  $AUDIT_DIR is visible to git in $d"; bad=1
+  fi
+  n="$(audit_curl /select/logsql/query --data-urlencode 'query=_time:24h kind:gap | stats count() n' 2>/dev/null | audit_n || true)"
+  if [ "${n:-0}" != 0 ]; then
+    c_red "  the journal dropped records in the last day, to a flood of them: amphoractl audit query 'kind:gap'"; bad=1
+  fi
+  d="$AUDIT_DIR/$(date -u +%Y-%m-%d).jsonl"
+  if [ -f "$d" ] && grep -qF "$AUDIT_GAP_LINE" "$d"; then
+    c_red "  today's copy on the Mac is missing records: grep '\"kind\":\"gap\"' $d"; bad=1
+  fi
+  # Fewer in the store than were copied out of it: the store has lost or been made to lose some.
+  d="$(find "$AUDIT_DIR" -maxdepth 1 -name '20*.checked' 2>/dev/null | sort | tail -n 1)"
+  if [ -n "$d" ]; then
+    n="$(sed -n 's/^archive \([0-9]*\) store \([0-9]*\)$/\1 \2/p' "$d")"
+    if [ -n "$n" ] && [ "${n% *}" -gt "${n#* }" ]; then
+      c_ylw "  $(basename "$d" .checked): ${n% *} records copied, ${n#* } in the store — it was reset, or altered"
+    fi
   fi
   age="$(cat "$AUDIT_DIR/.position" 2>/dev/null || true)"
   case "$age" in

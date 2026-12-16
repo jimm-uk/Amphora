@@ -98,7 +98,7 @@ def rewrite(raw, log=print):
         try:
             rendered = htmlbody.attach(part, text, heading)
         except Exception as exc:
-            log(f"html version skipped: {type(exc).__name__}: {exc}")
+            log(f"html version skipped: {type(exc).__name__}")
     if subject is None:
         if str(msg.get("Subject", "")).strip().lower() not in DEFAULT_SUBJECTS:
             return msg.as_bytes(policy=email.policy.SMTP) if rendered else None
