@@ -4,6 +4,12 @@ Changes to `amphoractl` that alter what you type. Newest first.
 
 ## 2026-12-16
 
+- **Several test beds**: `AMPHORA_TESTBEDS="<name>=<port> ..."`, reached by name with one key.
+  Their ports are opened without listing them in `AMPHORA_SANDBOX_HOST_PORTS`. The old
+  settings keep working, as one test bed called `testbed`.
+- **`secrets set testbed <name>`** pins one rebuilt test bed's host key again and keeps the key.
+- **`doctor`** tries the test-bed logins from a throwaway sandbox when none is running, so
+  `promote` checks them without asking the agent for a command first.
 - **`audit`**: set `AMPHORA_AUDIT=1`, and `up` records what the agent ran, where its sandbox
   connected and what the relays sent or refused, with Fluent Bit, ulogd2 and VictoriaLogs.
   Off by default. `audit open` gives the search page, `audit query` searches from the

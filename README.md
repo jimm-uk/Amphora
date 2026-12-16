@@ -303,36 +303,43 @@ fixed when the machine is created, so `mount add` accepts one outside them with 
 
 ## Using a test bed
 
-A profile can work on a machine elsewhere on the Mac, such as a macOS VM for Xcode and the
-iOS Simulator, over SSH, as its own non-admin user there. Nothing else on the Mac's
-localhost becomes reachable.
+A profile can work on other machines on the Mac, such as a macOS VM for Xcode and the iOS
+Simulator or a Linux VM, over SSH, as its own non-admin user there. Nothing else on the
+Mac's localhost becomes reachable.
 
-1. On the test bed, make a user for the agent (not an admin).
+1. On each test bed, make a user for the agent (not an admin), with the same name on all.
 2. In `etc/amphora.local`:
    ```sh
-   AMPHORA_SANDBOX_HOST_PORTS="<port>"   # the test bed's SSH on the Mac's 127.0.0.1
+   AMPHORA_TESTBEDS="<name>=<port> <name>=<port>"   # each one's SSH on the Mac's 127.0.0.1
    AMPHORA_TESTBED_USER="<user>"
    ```
-3. `amphoractl up`, with the test bed running. The first time, it makes a key pair, prints
-   the public key, and pins the test bed's host key. Put the printed line in the user's
-   `~/.ssh/authorized_keys` on the test bed. That is the only step on that side, and only
-   once.
+3. `amphoractl up`, with the test beds running. The first time, it makes a key pair, prints
+   the public key, and pins each test bed's host key. Authorise the printed key for the user
+   on each one. That is the only step on that side, and only once. Best is a key file only
+   root can write (sshd's `AuthorizedKeysFile`, outside the user's home): an agent that owns
+   its `authorized_keys` can add a key of its own.
 
 After that there is nothing to run: each `up` writes the ssh config from the settings, and
-the agent runs `ssh -F /mounts/testbed/config testbed …`. `doctor` logs in from every
-running sandbox, prints the public key again if the test bed refuses it, and checks that the
-key is read-only in the sandbox and in no snapshot.
+the agent runs `ssh -F /mounts/testbed/config <name> …` (the first one also answers to
+`testbed`). A test bed that was off when you first ran `up` is left out until you start it
+and run `up` again. `doctor` logs in to each from every running sandbox (from a
+throwaway one if none is running), prints the public
+key again if one refuses it, only warns if one is off, and checks that the key is read-only
+in the sandbox and in no snapshot.
 
-The key, the config and the pinned host key are podman secrets (`testbed_*`) and are kept
+The key, the config and the pinned host keys are podman secrets (`testbed_*`) and are kept
 nowhere else. Nothing is bound from the Mac, so no machine share is needed, and they never
-enter Hermes' data or a snapshot. The host key is trusted the first time `up` scans it
-(on the Mac's own 127.0.0.1); if it later changes, ssh refuses and `doctor` says so.
-`secrets set testbed` makes a new key and re-pins the host key, for rotating the key or
-after the test bed is rebuilt. Without `AMPHORA_TESTBED_USER`, the ports are opened and no
-key is handed over.
+enter Hermes' data or a snapshot. A host key is trusted the first time `up` scans it (on the
+Mac's own 127.0.0.1); if it later changes, ssh refuses and `doctor` says so. After rebuilding
+a test bed, `secrets set testbed <name>` pins it again and keeps the key;
+`secrets set testbed` makes a new key and pins them all. Follow either with `up`.
 
-Every profile's sandbox can reach a listed port; only the key decides who logs in. Tell
-the profile that should use it where the config is.
+`AMPHORA_SANDBOX_HOST_PORTS` opens other ports on the Mac's 127.0.0.1. With
+`AMPHORA_TESTBED_USER` and no `AMPHORA_TESTBEDS`, its first port is a test bed called
+`testbed`; without the user, the ports are opened and no key is handed over.
+
+Every profile's sandbox can reach each port and read the one key, so every profile can log
+in to every test bed. Tell the profile that should use them where the config is.
 
 ---
 

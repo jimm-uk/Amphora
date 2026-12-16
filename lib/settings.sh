@@ -33,17 +33,28 @@ WORKSPACE_HOST="${AMPHORA_WORKSPACE:-$RUNTIME_DIR/projects}"   # -> /projects
 # them; only a key decides who logs in.
 SANDBOX_HOST_PORTS="${AMPHORA_SANDBOX_HOST_PORTS:-}"
 
-# A test bed reached over SSH on the first of those ports, as this user there (its own,
-# not an admin). Set both and `up` makes a key once, writes the ssh config, and pins the
-# test bed's host key: podman secrets, kept nowhere else. They are mounted into dind,
-# never bound from the Mac, so nothing needs a machine share and they never enter
-# hermes-data or a snapshot. Unset, the ports are opened and no key is handed over.
-# The sandbox sees them read-only at /mounts/testbed, owned by the sandbox user, mode
-# 0400, so the agent can use the key and cannot change which host it trusts.
+# Test beds reached over SSH on the Mac's 127.0.0.1, "<name>=<port> ...", as this user on each
+# (its own there, not an admin). Set both and `up` makes one key for them all, writes the ssh
+# config, and pins each one's host key: podman secrets, kept nowhere else. They are mounted
+# into dind, never bound from the Mac, so nothing needs a machine share and they never enter
+# hermes-data or a snapshot. The sandbox sees them read-only at /mounts/testbed, owned by
+# the sandbox user, mode 0400, so the agent can use the key and cannot change which host it
+# trusts. Each test bed's port joins SANDBOX_HOST_PORTS. Without AMPHORA_TESTBEDS, the first
+# of those ports is one test bed called testbed; without the user, no key is handed over.
 TESTBED_USER="${AMPHORA_TESTBED_USER:-}"
-TESTBED_PORT="${SANDBOX_HOST_PORTS%% *}"
-# The public key doctor last saw log in. Until it matches the stored key, `up` ends by
-# repeating that key, so the one manual step cannot scroll past unnoticed.
+TESTBEDS="${AMPHORA_TESTBEDS:-}"
+if [ -z "$TESTBEDS" ] && [ -n "$TESTBED_USER" ] && [ -n "$SANDBOX_HOST_PORTS" ]; then
+  TESTBEDS="testbed=${SANDBOX_HOST_PORTS%% *}"
+fi
+for tb_entry in $TESTBEDS; do
+  case " $SANDBOX_HOST_PORTS " in
+    *" ${tb_entry#*=} "*) ;;
+    *) SANDBOX_HOST_PORTS="$SANDBOX_HOST_PORTS${SANDBOX_HOST_PORTS:+ }${tb_entry#*=}" ;;
+  esac
+done
+unset tb_entry
+# "<port> <public key>" for each login doctor has seen. Until every test bed has one with
+# the stored key, `up` ends by repeating that key, so the manual step cannot be missed.
 TESTBED_OK="$RUNTIME_DIR/logs/testbed-login"
 SB_TESTBED="$SB_MOUNTS/testbed"
 TESTBED_FILES="id_ed25519 known_hosts config"   # each one the podman secret testbed_<file>

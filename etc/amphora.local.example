@@ -249,8 +249,10 @@
 # profile's sandbox gets each port; whoever holds the key decides who logs in. Takes effect
 # at the next `up`. README, "Using a test bed".
 #AMPHORA_SANDBOX_HOST_PORTS="2222"
-# A test bed's SSH on the first of those ports, as this user there (its own, not an
-# admin). With it set, `up` makes a key once and prints the public half for the user's
-# authorized_keys, writes the ssh config, and pins the test bed's host key, all as podman
-# secrets; the sandbox reads them at /mounts/testbed. Unset: no key.
+# Test beds the agent reaches over SSH, "<name>=<port> ..." on the Mac's 127.0.0.1, as this
+# user on each (its own there, not an admin). Their ports are opened without being listed
+# above. `up` makes one key and prints the public half to authorise on each, writes the ssh
+# config, and pins each host key, all as podman secrets; the sandbox reads them at
+# /mounts/testbed. Without AMPHORA_TESTBEDS, the first port above is one called testbed.
+#AMPHORA_TESTBEDS="mac=2222 linux=2223"
 #AMPHORA_TESTBED_USER="agent"

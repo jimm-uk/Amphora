@@ -101,7 +101,7 @@ cmd_secrets() {
         openrouter|openrouter_api_key) secret_set_openrouter ;;
         dashboard) secret_set_dashboard ;;
         email|"$SECRET_EMAIL") email_secret_set ;;
-        testbed) secret_set_testbed; return 0 ;;
+        testbed) secret_set_testbed "${3:-}"; return 0 ;;
         profiles) profile_secrets_set all ;;   # every profile key, Enter keeping each
         *)
           s="$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')"
@@ -297,37 +297,55 @@ host_ports_check() {
   local p bad=0
   for p in $SANDBOX_HOST_PORTS; do
     case "$p" in
-      *[!0-9]*) c_red "  AMPHORA_SANDBOX_HOST_PORTS: '$p' is not a port number"; bad=1; continue ;;
+      *[!0-9]*) c_red "  AMPHORA_SANDBOX_HOST_PORTS / AMPHORA_TESTBEDS: '$p' is not a port number"; bad=1; continue ;;
     esac
     if [ "$p" -lt 1024 ] || [ "$p" -gt 65535 ]; then
-      c_red "  AMPHORA_SANDBOX_HOST_PORTS: $p is outside 1024-65535"; bad=1
+      c_red "  AMPHORA_SANDBOX_HOST_PORTS / AMPHORA_TESTBEDS: $p is outside 1024-65535"; bad=1
     elif [ "$p" = "$PORT_DASH" ] || [ "$p" = "$MATRIX_PORT" ] || [ "$p" = "$AUDIT_PORT" ]; then
-      c_red "  AMPHORA_SANDBOX_HOST_PORTS: $p is the stack's own (dashboard, Matrix or audit)"; bad=1
+      c_red "  AMPHORA_SANDBOX_HOST_PORTS / AMPHORA_TESTBEDS: $p is the stack's own (dashboard, Matrix or audit)"; bad=1
     fi
   done
   return "$bad"
 }
 
-# The test bed: AMPHORA_SANDBOX_HOST_PORTS opens the port, AMPHORA_TESTBED_USER names the
-# account there, and `up` does the rest (testbed_ensure): a key made once, an ssh config
-# written from the settings every time, and the test bed's host key scanned once and
+# The test beds: AMPHORA_TESTBEDS names them and their ports, AMPHORA_TESTBED_USER the
+# account on each, and `up` does the rest (testbed_ensure): one key made once, an ssh config
+# written from the settings every time, and each test bed's host key scanned once and
 # pinned. All three are podman secrets testbed_<file> and nowhere else; the public half
-# is kept as testbed_public, never mounted, for doctor to print. No key is ever made again
-# by itself: a new one would have to be installed on the test bed again.
-testbed_wanted() { [ -n "$SANDBOX_HOST_PORTS" ] && [ -n "$TESTBED_USER" ]; }
+# is kept as testbed_public, never mounted, for doctor to print. One key for all of them:
+# every sandbox would hold each key anyway, so separate ones would protect nothing. No key
+# is ever made again by itself: a new one would have to be installed on each test bed.
+testbed_wanted() { [ -n "$TESTBEDS" ] && [ -n "$TESTBED_USER" ]; }
 testbed_stored() {
   local f
   for f in $TESTBED_FILES; do secret_exists "testbed_$f" || return 1; done
 }
 testbed_enabled() { testbed_wanted && testbed_stored; }
 
-# Before the old dind goes: settings that would make a config ssh refuses.
+# Before the old dind goes: settings that would make a config ssh refuses. The first test
+# bed also answers to "testbed", so only it may have that name.
 testbed_check() {
+  local e n p i=0 bad=0 names=" " ports=" "
+  if [ -n "$TESTBEDS" ] && [ -z "$TESTBED_USER" ]; then
+    c_red "  AMPHORA_TESTBEDS is set without AMPHORA_TESTBED_USER"; return 1
+  fi
   testbed_wanted || return 0
   case "$TESTBED_USER" in
     -*|*[!A-Za-z0-9._-]*) c_red "  AMPHORA_TESTBED_USER: '$TESTBED_USER' is not a user name"; return 1 ;;
   esac
-  return 0
+  for e in $TESTBEDS; do
+    i=$((i + 1)); n="${e%%=*}"; p="${e#*=}"
+    case "$e" in *=*) ;; *) c_red "  AMPHORA_TESTBEDS: '$e' is not <name>=<port>"; bad=1; continue ;; esac
+    case "$n" in ''|-*|*[!A-Za-z0-9-]*) c_red "  AMPHORA_TESTBEDS: '$n' is not a name (letters, digits, '-')"; bad=1 ;; esac
+    case "$p" in ''|*[!0-9]*) c_red "  AMPHORA_TESTBEDS: '$p' is not a port number"; bad=1 ;; esac
+    if [ "$n" = testbed ] && [ "$i" -gt 1 ]; then
+      c_red "  AMPHORA_TESTBEDS: only the first may be called testbed"; bad=1
+    fi
+    case "$names" in *" $n "*) c_red "  AMPHORA_TESTBEDS: $n is listed twice"; bad=1 ;; esac
+    case "$ports" in *" $p "*) c_red "  AMPHORA_TESTBEDS: port $p is listed twice"; bad=1 ;; esac
+    names="$names$n "; ports="$ports$p "
+  done
+  return "$bad"
 }
 
 TB_TMP=""
@@ -351,17 +369,91 @@ testbed_make_key() {
   return 1
 }
 
-# The test bed's host key, from the Mac's own 127.0.0.1, pinned under the name the sandbox
+# The test beds' host keys, from the Mac's own 127.0.0.1, pinned under the name the sandbox
 # uses. Trusted on first sight: the scan is of the Mac's loopback, and once pinned a change
-# makes ssh refuse (StrictHostKeyChecking), which doctor reports. 1 if nothing answered.
-testbed_pin_host() {
-  local line
-  command -v ssh-keygen >/dev/null 2>&1 || return 1
-  line="$(ssh-keyscan -T 5 -t ed25519 -p "$TESTBED_PORT" 127.0.0.1 2>/dev/null \
-          | awk '$2 == "ssh-ed25519" { print $2, $3; exit }' || true)"
-  [ -n "$line" ] || return 1
-  printf '[host.containers.internal]:%s %s\n' "$TESTBED_PORT" "$line" \
-    | podman secret create --replace testbed_known_hosts - >/dev/null
+# makes ssh refuse (StrictHostKeyChecking), which doctor reports. $1 = empty: scan only
+# those not pinned yet; "all", or a test bed's name: scan those again. One that does not
+# answer keeps the pin it had, and never holds up the others.
+testbed_pins() {
+  podman secret inspect --showsecret --format '{{.SecretData}}' testbed_known_hosts 2>/dev/null || true
+}
+testbed_pin_line() {   # $1 = port
+  testbed_pins | awk -v h="[host.containers.internal]:$1" '$1 == h && !d { print; d = 1 }'
+}
+testbed_pin_hosts() {
+  local e n p old line key new=""
+  for e in $TESTBEDS; do
+    n="${e%%=*}"; p="${e#*=}"
+    old="$(testbed_pin_line "$p")"; line="$old"
+    if [ -z "$old" ] || [ "${1:-}" = all ] || [ "${1:-}" = "=$n" ]; then
+      key="$(ssh-keyscan -T 5 -t ed25519 -p "$p" 127.0.0.1 2>/dev/null \
+             | awk '$2 == "ssh-ed25519" && !d { print $2, $3; d = 1 }' || true)"
+      if [ -n "$key" ]; then
+        line="[host.containers.internal]:$p $key"
+        if [ "$line" != "$old" ]; then c_grn "  $n: host key pinned (port $p)"; fi
+      elif [ -n "$old" ]; then
+        c_ylw "  $n does not answer on the Mac's port $p: its old host-key pin stays"
+      else
+        c_ylw "  $n does not answer on the Mac's port $p, so its host key is not pinned and the"
+        c_ylw "  agent cannot use it yet. Start it, then amphoractl up again"
+      fi
+    fi
+    if [ -n "$line" ]; then new="$new$line
+"; fi
+  done
+  [ -n "$new" ] || return 0
+  [ "$new" != "$(testbed_pins)
+" ] || return 0
+  printf '%s' "$new" | podman secret create --replace testbed_known_hosts - >/dev/null \
+    || c_red "  could not store the test beds' host keys"
+}
+
+# The ssh config: one Host block a test bed, the first also as "testbed".
+testbed_config() {
+  local e n p first=1
+  for e in $TESTBEDS; do
+    n="${e%%=*}"; p="${e#*=}"
+    if [ "$first" = 1 ] && [ "$n" != testbed ]; then n="$n testbed"; fi
+    first=0
+    printf 'Host %s\n  HostName host.containers.internal\n  Port %s\n  User %s\n  IdentityFile %s/id_ed25519\n  IdentitiesOnly yes\n  UserKnownHostsFile %s/known_hosts\n  StrictHostKeyChecking yes\n' \
+      "$n" "$p" "$TESTBED_USER" "$SB_TESTBED" "$SB_TESTBED"
+  done
+}
+
+# Runs `ssh <test bed> true` in a sandbox, for doctor. $1 = the sandbox's id, or "trial": a
+# throwaway container of the sandbox image with the same key mount, behind the same egress
+# filter, for when no sandbox is running. Prints nothing when the login works.
+testbed_try() {
+  local -a how=(exec "$1" ssh)
+  if [ "$1" = trial ]; then
+    how=(run --rm --pull never --entrypoint ssh -v "$SB_TESTBED:$SB_TESTBED:ro" "$IMG_SANDBOX")
+  fi
+  podman exec "$C_DIND" docker "${how[@]}" -F "$SB_TESTBED/config" \
+    -o BatchMode=yes -o ConnectTimeout=5 "$2" true </dev/null 2>&1 | tr -d '\r' || true
+}
+
+# Logins doctor has seen with the stored key: which test beds still lack one, by name.
+testbed_unseen() {
+  local e pub seen out=""
+  pub="$(testbed_public_key)"
+  seen="$(cat "$TESTBED_OK" 2>/dev/null || true)"
+  for e in $TESTBEDS; do
+    case "
+$seen
+" in *"
+${e#*=} $pub
+"*) ;; *) out="$out${out:+, }${e%%=*}" ;; esac
+  done
+  printf '%s' "$out"
+}
+testbed_mark_seen() {   # $1 = port
+  local pub keep
+  pub="$(testbed_public_key)"
+  mkdir -p "$(dirname "$TESTBED_OK")"
+  # Lines for another key, and the one-line file of before 2026-12-16, go.
+  keep="$(awk -v p="$1" -v pub="$pub" '$1 != p && substr($0, length($1) + 2) == pub' "$TESTBED_OK" 2>/dev/null || true)"
+  printf '%s\n' "${keep:+$keep
+}$1 $pub" > "$TESTBED_OK"
 }
 
 # The public key, for the test bed's authorized_keys.
@@ -370,56 +462,57 @@ testbed_public_key() {
 }
 
 # Run by start_dind after the old dind has gone. $1 = rotate: a new key and a new scan.
-# Never fatal: without the three secrets, dind starts with the port alone.
+# Never fatal: without the three secrets, dind starts with the ports alone.
 testbed_ensure() {
   testbed_wanted || return 0
   if [ "${1:-}" = rotate ] || ! secret_exists testbed_id_ed25519 || ! secret_exists testbed_public; then
     if testbed_make_key; then
-      c_ylw "  a new key for the test bed. On the test bed, put this line in $TESTBED_USER's"
-      c_ylw "  ~/.ssh/authorized_keys (in place of an older amphora-sandbox line):"
+      c_ylw "  a new key for the test beds. Authorise it for $TESTBED_USER on each one"
+      c_ylw "  (~/.ssh/authorized_keys, or wherever it keeps them), in place of an older"
+      c_ylw "  amphora-sandbox key:"
       printf '\n%s\n\n' "$(testbed_public_key)"
     else
-      c_red "  could not make the test-bed key — the sandbox gets the port alone"; return 0
+      c_red "  could not make the test-bed key — the sandbox gets the ports alone"; return 0
     fi
   fi
-  printf 'Host testbed\n  HostName host.containers.internal\n  Port %s\n  User %s\n  IdentityFile %s/id_ed25519\n  IdentitiesOnly yes\n  UserKnownHostsFile %s/known_hosts\n  StrictHostKeyChecking yes\n' \
-    "$TESTBED_PORT" "$TESTBED_USER" "$SB_TESTBED" "$SB_TESTBED" \
-    | podman secret create --replace testbed_config - >/dev/null \
+  testbed_config | podman secret create --replace testbed_config - >/dev/null \
     || { c_red "  could not store the test-bed ssh config"; return 0; }
-  if [ "${1:-}" = rotate ] || ! secret_exists testbed_known_hosts; then
-    if testbed_pin_host; then
-      c_grn "  test bed's host key pinned (port $TESTBED_PORT)"
-    else
-      c_ylw "  nothing answered SSH on the Mac's port $TESTBED_PORT, so the test bed's host key is"
-      c_ylw "  not pinned and the sandbox gets no key yet. Start the test bed, then up again"
-    fi
-  fi
+  if [ "${1:-}" = rotate ]; then testbed_pin_hosts all; else testbed_pin_hosts; fi
 }
 
-# The closing lines of `up`, while doctor has not yet seen this key log in.
+# The closing lines of `up`, while doctor has not yet seen this key log in everywhere.
 testbed_reminder() {
   testbed_wanted || return 0
-  local pub
+  local pub left
   pub="$(testbed_public_key)"
   [ -n "$pub" ] || return 0
-  [ "$(cat "$TESTBED_OK" 2>/dev/null || true)" = "$pub" ] && return 0
+  left="$(testbed_unseen)"
+  [ -n "$left" ] || return 0
   echo
-  c_ylw "test bed: put this line in $TESTBED_USER's ~/.ssh/authorized_keys on the test bed"
-  c_ylw "(replacing an older amphora-sandbox line), then ask the agent for any command and"
-  c_ylw "run amphoractl doctor. This reminder stops once doctor has seen the key log in."
+  c_ylw "test beds: no login seen yet on $left. Authorise this key for $TESTBED_USER there"
+  c_ylw "(replacing an older amphora-sandbox key), then run amphoractl doctor with the test bed"
+  c_ylw "running. This reminder stops once doctor has seen the key log in on each."
   printf '\n%s\n' "$pub"
-  if ! secret_exists testbed_known_hosts; then
-    c_ylw "Its host key is not pinned yet either: start the test bed, then up again."
-  fi
 }
 
-# `secrets set testbed`: rotate. A new key and a fresh host-key scan; then up.
+# `secrets set testbed`: rotate, a new key and a fresh scan of every host key; then up.
+# `secrets set testbed <name>`: only that test bed's host key, after it was rebuilt.
 secret_set_testbed() {
-  testbed_wanted || die "set AMPHORA_SANDBOX_HOST_PORTS and AMPHORA_TESTBED_USER in etc/amphora.local; up then makes the key"
-  testbed_check || die "fix AMPHORA_TESTBED_USER first"
+  testbed_check || die "fix the test-bed settings first"
+  testbed_wanted || die "set AMPHORA_TESTBEDS and AMPHORA_TESTBED_USER in etc/amphora.local; up then makes the key"
   local a
-  c_ylw "This makes a new test-bed key and pins the test bed's host key afresh. The new key"
-  c_ylw "works only once its public half is on the test bed."
+  if [ -n "${1:-}" ]; then
+    case " $TESTBEDS" in *" $1="*) ;; *) die "no test bed called '$1' in AMPHORA_TESTBEDS" ;; esac
+    c_ylw "This trusts whatever answers as $1 on the Mac now, in place of its pinned host key."
+    c_ylw "Do it only if you know why the host key changed."
+    read -r -p "Pin $1 again? [y/N] " a
+    [ "$a" = "y" ] || { echo "aborted — nothing changed"; return 0; }
+    testbed_pin_hosts "=$1"
+    info "then: amphoractl up"
+    return 0
+  fi
+  c_ylw "This makes a new test-bed key and pins every test bed's host key afresh. The new key"
+  c_ylw "works only once its public half is on each test bed."
   read -r -p "Make a new key? [y/N] " a
   [ "$a" = "y" ] || { echo "aborted — nothing changed"; return 0; }
   testbed_ensure rotate
