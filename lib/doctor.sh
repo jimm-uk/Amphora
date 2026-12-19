@@ -361,6 +361,21 @@ cmd_doctor() {
             done
             if [ -n "$tb_seen" ]; then c_grn "  $tb_name: $TESTBED_USER logs in from sandbox ${tb_seen#, }"; fi
           done
+          # The door, asked only for its list. Which test beds it offers is its own decision.
+          if [ -n "$TESTBED_DOOR" ]; then
+            tb_j=0
+            while [ "$tb_j" -lt "${#tb_ids[@]}" ]; do
+              tb_r="$(testbed_door_try "${tb_ids[$tb_j]}")"
+              case "$tb_r" in
+                '') c_ylw "  the door on port $TESTBED_DOOR offers no test bed (sandbox: ${tb_names[$tb_j]})" ;;
+                *"no answer"*) c_ylw "  the door does not answer on port $TESTBED_DOOR (is it installed?)" ;;
+                *"not found"*) c_red "  no testbed command in sandbox ${tb_names[$tb_j]} — amphoractl up"; ok=1 ;;
+                *error*|*testbed:*) c_red "  the door (sandbox: ${tb_names[$tb_j]}): $(printf '%s' "$tb_r" | tail -1)"; ok=1 ;;
+                *) c_grn "  the door lets sandbox ${tb_names[$tb_j]} start and stop: $(printf '%s\n' "$tb_r" | awk '{ printf "%s%s", s, $1; s = ", " }')" ;;
+              esac
+              tb_j=$((tb_j + 1))
+            done
+          fi
         fi
       fi
       # The key's body without its first line (the header and public key) and END, so a

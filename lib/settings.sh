@@ -53,6 +53,17 @@ for tb_entry in $TESTBEDS; do
   esac
 done
 unset tb_entry
+# The test beds' door: a port on the Mac's 127.0.0.1 where whatever runs them answers
+# `status`, `start <name>` and `stop <name>`, one line a connection, for the ones it lets the
+# agent use. It joins SANDBOX_HOST_PORTS like a test bed's, and `testbed` in the sandbox image
+# talks to it. Empty: none, and a test bed that is off stays off until you start it.
+TESTBED_DOOR="${AMPHORA_TESTBED_DOOR:-}"
+if [ -n "$TESTBED_DOOR" ]; then
+  case " $SANDBOX_HOST_PORTS " in
+    *" $TESTBED_DOOR "*) ;;
+    *) SANDBOX_HOST_PORTS="$SANDBOX_HOST_PORTS${SANDBOX_HOST_PORTS:+ }$TESTBED_DOOR" ;;
+  esac
+fi
 # "<port> <public key>" for each login doctor has seen. Until every test bed has one with
 # the stored key, `up` ends by repeating that key, so the manual step cannot be missed.
 TESTBED_OK="$RUNTIME_DIR/logs/testbed-login"

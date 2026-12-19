@@ -256,3 +256,7 @@
 # /mounts/testbed. Without AMPHORA_TESTBEDS, the first port above is one called testbed.
 #AMPHORA_TESTBEDS="mac=2222 linux=2223"
 #AMPHORA_TESTBED_USER="agent"
+# A port on the Mac's 127.0.0.1 where whatever runs the test beds lets the agent list, start and
+# stop them (`testbed status | start <name> | stop <name>` in the sandbox). Opened without being
+# listed above. Which test beds it offers is decided there, not here. Empty: you start them.
+#AMPHORA_TESTBED_DOOR="2200"

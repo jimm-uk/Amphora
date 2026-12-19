@@ -2,6 +2,12 @@
 
 Changes to `amphoractl` that alter what you type. Newest first.
 
+## 2026-12-19
+
+- **`AMPHORA_TESTBED_DOOR`**: the port of a door on the Mac that starts and stops test beds.
+  The agent runs `testbed status`, `testbed start <name>` and `testbed stop <name>`; `doctor`
+  lists what the door offers each sandbox. Run `up` once after setting it.
+
 ## 2026-12-16
 
 - **Several test beds**: `AMPHORA_TESTBEDS="<name>=<port> ..."`, reached by name with one key.

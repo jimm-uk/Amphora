@@ -88,6 +88,62 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN pip install --no-cache-dir \
       weasyprint markdown pypdf pdfplumber reportlab edge-tts
 
+# `testbed status | start <name> | stop <name>`: asks the test beds' door on the Mac
+# (AMPHORA_TESTBED_DOOR; README, "Using a test bed"). The port comes from the ssh config `up`
+# writes; with no door set it says so. A heredoc, because the build has no context.
+COPY --chmod=0755 <<'PYTHON' /usr/local/bin/testbed
+#!/usr/bin/env python3
+"""testbed status | start <name> | stop <name>: ask the test beds' door on the Mac."""
+import os
+import re
+import socket
+import sys
+
+USAGE = "usage: testbed status | start <name> | stop <name>"
+CONFIG = os.environ.get("TESTBED_CONFIG", "/mounts/testbed/config")
+
+
+def main(args):
+    named = len(args) == 2 and args[0] in ("start", "stop")
+    if args != ["status"] and not (named and re.fullmatch(r"[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?", args[1])):
+        sys.exit(USAGE)
+    try:
+        with open(CONFIG, encoding="ascii") as f:
+            door = re.search(r"^# testbed-door (\S+) (\d+)$", f.read(), re.M)
+    except OSError:
+        door = None
+    if not door:
+        sys.exit("testbed: no door is set up here; ask the user to start or stop test beds")
+    host, port = door[1], int(door[2])
+    reply = b""
+    try:
+        with socket.create_connection((host, port), 10) as s:
+            # A start answers once the test bed is up. The door waits up to 30 minutes for
+            # another request on the same one.
+            s.settimeout(120 if args == ["status"] else 2400)
+            s.sendall((" ".join(args) + "\n").encode())
+            while len(reply) < 65536 and (part := s.recv(4096)):
+                reply += part
+    except OSError as e:
+        sys.exit(f"testbed: no answer from the door ({host}:{port}): {e}")
+    lines = reply.decode("ascii", "replace").splitlines()
+    if args == ["status"] and not any(x.startswith("error") for x in lines):
+        for line in lines:
+            print(*line.split()[:3])
+        return
+    if not lines:
+        sys.exit(f"testbed: no answer from the door ({host}:{port})")
+    if not lines[-1].startswith("ok "):
+        sys.exit(f"testbed: {lines[-1]}")
+    if args[0] == "start":
+        print(f"{args[1]} is running: ssh -F {CONFIG} {args[1]}")
+    else:
+        print(f"{args[1]} is stopped")
+
+
+main(sys.argv[1:])
+PYTHON
+
 # Writable install prefixes so `npm i -g` and `pip install --user` work unprivileged.
 # No bytecode caches: they land as __pycache__ beside the agent's scripts in /projects.
 ENV HOME="/home/${USERNAME}" \

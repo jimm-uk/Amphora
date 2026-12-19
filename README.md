@@ -334,6 +334,22 @@ Mac's own 127.0.0.1); if it later changes, ssh refuses and `doctor` says so. Aft
 a test bed, `secrets set testbed <name>` pins it again and keeps the key;
 `secrets set testbed` makes a new key and pins them all. Follow either with `up`.
 
+**Starting them from the sandbox.** If whatever runs your test beds has a door, a port on the
+Mac's 127.0.0.1 that starts and stops them, set `AMPHORA_TESTBED_DOOR="<port>"` and run `up`.
+The agent then has:
+
+```sh
+testbed status          # name, OS, state: only the test beds the door offers it
+testbed start deb1      # returns once ssh works
+testbed stop deb1       # or leave it, if your test beds power off when idle
+```
+
+The names are the door's, so use the same ones in `AMPHORA_TESTBEDS`. Have the agent run
+`start` even when a test bed is already running: that is what tells the door it is in use.
+The door reads one line per connection (`status`, `start <name>` or `stop <name>`) and answers
+in lines: `<name> <os> <state>` for each test bed, `ok …`, or `error: …`. It must decide for itself
+what this port may start and stop, because the sandbox can send it anything.
+
 `AMPHORA_SANDBOX_HOST_PORTS` opens other ports on the Mac's 127.0.0.1. With
 `AMPHORA_TESTBED_USER` and no `AMPHORA_TESTBEDS`, its first port is a test bed called
 `testbed`; without the user, the ports are opened and no key is handed over.

@@ -297,12 +297,12 @@ host_ports_check() {
   local p bad=0
   for p in $SANDBOX_HOST_PORTS; do
     case "$p" in
-      *[!0-9]*) c_red "  AMPHORA_SANDBOX_HOST_PORTS / AMPHORA_TESTBEDS: '$p' is not a port number"; bad=1; continue ;;
+      *[!0-9]*) c_red "  AMPHORA_SANDBOX_HOST_PORTS / AMPHORA_TESTBEDS / AMPHORA_TESTBED_DOOR: '$p' is not a port number"; bad=1; continue ;;
     esac
     if [ "$p" -lt 1024 ] || [ "$p" -gt 65535 ]; then
-      c_red "  AMPHORA_SANDBOX_HOST_PORTS / AMPHORA_TESTBEDS: $p is outside 1024-65535"; bad=1
+      c_red "  AMPHORA_SANDBOX_HOST_PORTS / AMPHORA_TESTBEDS / AMPHORA_TESTBED_DOOR: $p is outside 1024-65535"; bad=1
     elif [ "$p" = "$PORT_DASH" ] || [ "$p" = "$MATRIX_PORT" ] || [ "$p" = "$AUDIT_PORT" ]; then
-      c_red "  AMPHORA_SANDBOX_HOST_PORTS / AMPHORA_TESTBEDS: $p is the stack's own (dashboard, Matrix or audit)"; bad=1
+      c_red "  AMPHORA_SANDBOX_HOST_PORTS / AMPHORA_TESTBEDS / AMPHORA_TESTBED_DOOR: $p is the stack's own (dashboard, Matrix or audit)"; bad=1
     fi
   done
   return "$bad"
@@ -329,6 +329,9 @@ testbed_check() {
   if [ -n "$TESTBEDS" ] && [ -z "$TESTBED_USER" ]; then
     c_red "  AMPHORA_TESTBEDS is set without AMPHORA_TESTBED_USER"; return 1
   fi
+  if [ -n "$TESTBED_DOOR" ] && ! testbed_wanted; then
+    c_red "  AMPHORA_TESTBED_DOOR is set without AMPHORA_TESTBEDS and AMPHORA_TESTBED_USER"; return 1
+  fi
   testbed_wanted || return 0
   case "$TESTBED_USER" in
     -*|*[!A-Za-z0-9._-]*) c_red "  AMPHORA_TESTBED_USER: '$TESTBED_USER' is not a user name"; return 1 ;;
@@ -345,6 +348,10 @@ testbed_check() {
     case "$ports" in *" $p "*) c_red "  AMPHORA_TESTBEDS: port $p is listed twice"; bad=1 ;; esac
     names="$names$n "; ports="$ports$p "
   done
+  case "$TESTBED_DOOR" in
+    *[!0-9]*) c_red "  AMPHORA_TESTBED_DOOR: '$TESTBED_DOOR' is not a port number"; bad=1 ;;
+  esac
+  case "$ports" in *" ${TESTBED_DOOR:-none} "*) c_red "  AMPHORA_TESTBED_DOOR: $TESTBED_DOOR is a test bed's own port"; bad=1 ;; esac
   return "$bad"
 }
 
@@ -408,9 +415,11 @@ testbed_pin_hosts() {
     || c_red "  could not store the test beds' host keys"
 }
 
-# The ssh config: one Host block a test bed, the first also as "testbed".
+# The ssh config: one Host block a test bed, the first also as "testbed". The door's port goes
+# in as a comment, which ssh skips and `testbed` in the sandbox reads.
 testbed_config() {
   local e n p first=1
+  if [ -n "$TESTBED_DOOR" ]; then printf '# testbed-door host.containers.internal %s\n' "$TESTBED_DOOR"; fi
   for e in $TESTBEDS; do
     n="${e%%=*}"; p="${e#*=}"
     if [ "$first" = 1 ] && [ "$n" != testbed ]; then n="$n testbed"; fi
@@ -430,6 +439,15 @@ testbed_try() {
   fi
   podman exec "$C_DIND" docker "${how[@]}" -F "$SB_TESTBED/config" \
     -o BatchMode=yes -o ConnectTimeout=5 "$2" true </dev/null 2>&1 | tr -d '\r' || true
+}
+
+# Runs `testbed status` (the door's client) the same way, for doctor.
+testbed_door_try() {
+  local -a how=(exec "$1" testbed)
+  if [ "$1" = trial ]; then
+    how=(run --rm --pull never --entrypoint testbed -v "$SB_TESTBED:$SB_TESTBED:ro" "$IMG_SANDBOX")
+  fi
+  podman exec "$C_DIND" docker "${how[@]}" status </dev/null 2>&1 | tr -d '\r' || true
 }
 
 # Logins doctor has seen with the stored key: which test beds still lack one, by name.
