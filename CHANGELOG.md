@@ -2,6 +2,14 @@
 
 Changes to `amphoractl` that alter what you type. Newest first.
 
+## 2026-12-21
+
+- **Ready for Hermes 1.0**: `etc/config.yaml` keeps v0.23.6's behaviour where 1.0 changed a
+  default (compaction, subagent step cap, plugin updates) and turns off the Hermes Mobile
+  plugin. DirectSDK is 0.5.6. `doctor` also lists plugins found in a profile.
+- After the Hermes update, in chat: `/reload-mcp` is `/reload mcp`, `/reload-skills` is
+  `/reload skills`.
+
 ## 2026-12-19
 
 - **`AMPHORA_TESTBED_DOOR`**: the port of a door on the Mac that starts and stops test beds.

@@ -39,6 +39,17 @@ compression:
   enabled: true
   threshold: 0.60
   target_ratio: 0.20
+  # Both are Hermes 1.0's defaults turned back to v0.23.6's. The first would hand the Codex
+  # profile's compaction to OpenAI's servers instead of the model auxiliary.compression
+  # names (the user's decision, 2026-12-07); the second writes each summary early, which
+  # can spend one that is never used.
+  codex_responses_native: false
+  prepare_ahead: false
+
+# Hermes 1.0 removed the subagents' step cap (it was 250). Not 250 here: its config
+# migration deletes exactly that value as the old default.
+delegation:
+  max_iterations: 200
 
 # ---------------------------------------------------------------- agent ----
 # browser, connections and catalog run code in the Hermes container, not the sandbox, so
@@ -75,7 +86,15 @@ kanban:
 #   - isolate_profile_logins: only a profile with its own token (CLAUDE_CODE_OAUTH_TOKEN,
 #     a podman secret) may use the subscription; the default and Codex have none.
 #   - max_concurrent: each Claude Code process takes ~250 MB of Hermes' memory limit.
+#
+# auto_apply: Hermes 1.0 updates installed plugins by itself unless told not to, and a
+# plugin's code runs in the Hermes container. DirectSDK is pinned by hash in lib/profiles.sh.
+# disabled: Hermes installs its phone connector (calendar, health, contacts and location
+# tools) in every profile by default; named here, it is neither fetched nor loaded.
 plugins:
+  auto_apply: false
+  disabled:
+    - hermes-mobile-app-connector
   entries:
     claude-subscription-directsdk-experimental:
       settings:

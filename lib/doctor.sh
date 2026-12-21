@@ -1026,6 +1026,13 @@ except Exception as x:
         ext="$ext /opt/data/$t"
       fi
     done
+    # A profile has a plugins folder of its own. DirectSDK's is checked by hash under
+    # "profiles"; anything else there was not put there by amphoractl.
+    ext="$ext$(podman exec "$C_HERMES" sh -c 'cd /opt/data/profiles 2>/dev/null || exit 0
+      for e in */plugins/* */plugins/.[!.]*; do
+        [ -e "$e" ] || [ -L "$e" ] || continue
+        [ "${e##*/}" = "$1" ] || printf " /opt/data/profiles/%s" "$e"
+      done' _ "$DIRECTSDK_DIR" </dev/null 2>/dev/null | tr -d '\r' || true)"
     # Hermes copies its own scripts (the WhatsApp bridge, 2026-11) into /opt/data/scripts.
     # An entry byte-identical to the image's /opt/hermes/scripts copy is upstream's; any
     # difference, an installed node_modules included, or anything else there is not.
